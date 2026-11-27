@@ -280,7 +280,9 @@ var CONFIG = {
     // UnitPrice/SaleAmount are no longer used (the customer pays the sales
     // person for the ยา directly, so no selling price is kept; the columns stay
     // for older rows); RecordID = the บันทึกการรักษา the line belongs to.
-    MedWithdrawals: ['WithdrawID', 'Date', 'PatientID', 'PatientName', 'Phone', 'SalesID', 'SalesName', 'ItemID', 'ItemName', 'Qty', 'UnitCost', 'Amount', 'Note', 'CreatedBy', 'CreatedAt', 'BatchID', 'UnitPrice', 'SaleAmount', 'RecordID', 'PhotoFileIds'],
+    MedWithdrawals: ['WithdrawID', 'Date', 'PatientID', 'PatientName', 'Phone', 'SalesID', 'SalesName', 'ItemID', 'ItemName', 'Qty', 'UnitCost', 'Amount', 'Note', 'CreatedBy', 'CreatedAt', 'BatchID', 'UnitPrice', 'SaleAmount', 'RecordID', 'PhotoFileIds',
+      // เบิกเป็นหน่วยใหญ่: UnitMode 'big', QtyBig boxes of PackSize (Qty / UnitCost / UnitPrice stay per หน่วยย่อย)
+      'UnitMode', 'QtyBig', 'BigUnit', 'PackSize'],
     // Procedures — รายการหัตถการ (จัดการสินค้า/บริการ). Category is a
     // Categories row of Type 'treatment'.
     Procedures: ['ProcID', 'Name', 'Category', 'Price', 'Status', 'CreatedAt', 'UpdatedAt'],
@@ -381,7 +383,7 @@ var CONFIG = {
     PriceOverrides: ['Price1', 'Price3', 'Price5', 'Price10', 'Price20', 'Price50', 'BigPrice1', 'BigPrice3', 'BigPrice5', 'BigPrice10', 'BigPrice20', 'BigPrice50'],
     StockLog: ['QtyIn', 'QtyRemaining', 'QtyOut'],
     MedDeposits: ['QtyRemaining', 'QtyDeposited'],
-    MedWithdrawals: ['Qty', 'UnitCost', 'Amount', 'UnitPrice', 'SaleAmount'],
+    MedWithdrawals: ['Qty', 'UnitCost', 'Amount', 'UnitPrice', 'SaleAmount', 'QtyBig', 'PackSize'],
     Procedures: ['Price'],
     DailySummary: ['Amount', 'Count']
   },
@@ -3621,7 +3623,7 @@ function withdrawLines_(record, ctx) {
     if (wd.RecordID && wd.RecordID !== ctx.rid) throw ValidationError_('รายการเบิกยา ' + wd.ItemName + ' ถูกบันทึกในการรักษา ' + wd.RecordID + ' แล้ว' + line);
     if (seen[it.withdrawId]) throw ValidationError_('รายการเบิกยา ' + wd.ItemName + ' ซ้ำ' + line);
     seen[it.withdrawId] = true;
-    var o = { withdrawId: wd.WithdrawID, itemId: wd.ItemID, name: wd.ItemName, qtyDispensed: Number(wd.Qty) || 0 };
+    var o = withdrawBigInfo_(wd, { withdrawId: wd.WithdrawID, itemId: wd.ItemID, name: wd.ItemName, qtyDispensed: Number(wd.Qty) || 0 });
     return depositSplit_(o, it, line);
   });
 }
@@ -3653,18 +3655,28 @@ function lineNote_(it) { return String((it && it.note) || '').trim().slice(0, 20
  */
 function inLines_(items, use, label, ctx, otherDeposit) {
   if (!use || !Array.isArray(items)) return [];
+  var oldItems = (ctx.oldInLines || []).slice();
   return items.filter(function (it) { return it && (it.itemId || String(it.name || '').trim()); }).map(function (it, i) {
     var line = ' (' + label + ' บรรทัดที่ ' + (i + 1) + ')';
     var o = { other: !!it.other || !it.itemId, itemId: '', name: String(it.name || '').trim(), loc: '' };
+    var st = null;
     if (!o.other) {
-      var st = ctx.stockById[it.itemId];
+      st = ctx.stockById[it.itemId];
       if (!st || stockTypeOf_(st) !== 'medicine') throw ValidationError_('กรุณาเลือกยาจากรายการ หรือเลือก อื่นๆ แล้วพิมพ์ชื่อยา' + line);
       o.itemId = st.ItemID; o.name = String(st.Name || '').trim(); o.loc = stockLocOf_(st);
     } else if (!o.name) {
       throw ValidationError_('กรุณาระบุชื่อยา' + line);
     }
-    var legacy = !('qtyIn' in it);
-    o.qtyIn = requireNumber_((legacy ? it.qty : it.qtyIn) || 0, 'จำนวนรับเข้า' + line, { min: 0 });
+    // หน่วยใหญ่ (stock-listed ยา only): qtyBig boxes; รับเข้า / ใช้ / ฝาก stay per หน่วยย่อย
+    var big = null;
+    if (st && it.unitMode === 'big') {
+      var oi = -1;
+      oldItems.some(function (l, k) { if (l && l.itemId === st.ItemID && l.unitMode === 'big') { oi = k; return true; } return false; });
+      big = bigUnitOf_(it, st, oi >= 0 ? oldItems.splice(oi, 1)[0] : null, line);
+      o.unitMode = 'big'; o.qtyBig = big.qtyBig; o.bigUnit = big.bigUnit; o.packSize = big.packSize;
+    }
+    var legacy = !('qtyIn' in it) && !big;
+    o.qtyIn = big ? big.qty : requireNumber_((legacy ? it.qty : it.qtyIn) || 0, 'จำนวนรับเข้า' + line, { min: 0 });
     o.qtyUsed = legacy ? o.qtyIn : requireNumber_(it.qtyUsed || 0, 'จำนวนที่ใช้' + line, { min: 0 });
     if (o.qtyUsed > o.qtyIn) throw ValidationError_('จำนวนที่ใช้มากกว่าจำนวนรับเข้า' + line);
     var left = round2_(o.qtyIn - o.qtyUsed);
@@ -3743,27 +3755,53 @@ function shipLines_(record, ctx) {
     if (!st || stockTypeOf_(st) !== 'medicine') throw ValidationError_('กรุณาเลือกยาจากรายการสต๊อกยา' + line);
     // จำนวนรับเข้า (out of Stock, billed to the เซลล์) / จำนวนที่ใช้; the rest ฝาก (a ยาฝาก lot) or รับกลับ.
     // A client line of the old {qty} shape reads as รับเข้า = qty, nothing used, รับกลับ.
-    var legacy = !('qtyIn' in it);
-    var qty = requireNumber_((legacy ? it.qty : it.qtyIn) || 0, 'จำนวนรับเข้า' + line, { min: 0.0001 });
+    var legacy = !('qtyIn' in it) && it.unitMode !== 'big';
+    var old = it.lineId && !used[it.lineId] ? oldById[it.lineId] : null;
+    if (old) used[old.lineId] = true;
+    // หน่วยใหญ่ (ซื้อเป็นกล่อง): qtyBig boxes; qty / ใช้ / ฝาก and the prices stay per หน่วยย่อย
+    var big = it.unitMode === 'big' ? bigUnitOf_(it, st, old, line) : null;
+    var qty = big ? big.qty : requireNumber_((legacy ? it.qty : it.qtyIn) || 0, 'จำนวนซื้อ' + line, { min: 0.0001 });
     var qu = legacy ? 0 : requireNumber_(it.qtyUsed || 0, 'จำนวนที่ใช้' + line, { min: 0 });
-    if (qu > qty) throw ValidationError_('จำนวนที่ใช้มากกว่าจำนวนรับเข้า' + line);
+    if (qu > qty) throw ValidationError_('จำนวนที่ใช้มากกว่าจำนวนซื้อ' + line);
     var keep = it.keep === 'deposit' ? 'deposit' : 'return';
     var qtyDeposit = keep === 'deposit' ? round2_(qty - qu) : 0;
     var expiry = qtyDeposit > 0 && it.expiry ? String(it.expiry) : '';
     if (expiry) requireDateStr_(expiry, 'วันหมดอายุยาฝาก' + line);
-    var old = it.lineId && !used[it.lineId] ? oldById[it.lineId] : null;
-    if (old) used[old.lineId] = true;
-    var same = old && old.itemId === it.itemId && Number(old.qty) === qty;
-    var pick = pickTier_(resolveItemPrices_(st, ((ctx.overridesByItem || {})[it.itemId]) || [], salesWho_(ctx.sales)).prices, qty);
-    return {
+    var same = old && old.itemId === it.itemId && Number(old.qty) === qty && (old.unitMode === 'big') === !!big;
+    var table = resolveItemPrices_(st, ((ctx.overridesByItem || {})[it.itemId]) || [], salesWho_(ctx.sales));
+    var cost = Number(st.CostPrice) || 0, sale;
+    if (big) { // tier by box count from the หน่วยใหญ่ table
+      var bigPick = pickTier_(table.bigPrices, big.qtyBig), bigCost = numOrNull_(st.BigCostPrice);
+      if (bigCost != null) cost = bigCost / big.packSize;
+      sale = bigPick ? bigPick.price / big.packSize : null;
+    } else {
+      var pick = pickTier_(table.prices, qty);
+      sale = pick ? pick.price : null;
+    }
+    var o = {
       lineId: old ? old.lineId : ctx.rid + '-S' + (++seq), itemId: st.ItemID, name: String(st.Name || '').trim(), loc: stockLocOf_(st), qty: qty,
       qtyIn: qty, qtyUsed: qu, keep: keep, qtyDeposit: qtyDeposit, expiry: expiry,
-      unitCost: same && old.unitCost != null ? Number(old.unitCost) || 0 : Number(st.CostPrice) || 0,
-      salePrice: same && old.salePrice != null ? old.salePrice : (pick ? pick.price : null),
+      unitCost: same && old.unitCost != null ? Number(old.unitCost) || 0 : cost,
+      salePrice: same && old.salePrice != null ? old.salePrice : sale,
       status: old && old.status === 'billed' ? 'billed' : 'pending', billedAt: old ? old.billedAt || '' : '', billedBy: old ? old.billedBy || '' : '',
       note: lineNote_(it)
     };
+    if (big) { o.unitMode = 'big'; o.qtyBig = big.qtyBig; o.bigUnit = big.bigUnit; o.packSize = big.packSize; }
+    return o;
   });
+}
+
+/**
+ * A จัดยารอส่ง / messenger line bought as หน่วยใหญ่: {qtyBig, packSize, bigUnit, qty = qtyBig × packSize}.
+ * The pack size and unit name stay as first saved (old line of the same ยา); else from the Stock row.
+ */
+function bigUnitOf_(it, st, old, line) {
+  var oldBig = old && old.itemId === st.ItemID && old.unitMode === 'big' ? old : null;
+  var pack = oldBig && Number(oldBig.packSize) > 0 ? Number(oldBig.packSize) : packSizeOf_(st);
+  if (!pack) throw ValidationError_('ยานี้ยังไม่ได้ตั้งหน่วยใหญ่ / จำนวนชิ้นต่อหน่วยใหญ่' + line);
+  var bigUnit = oldBig && oldBig.bigUnit ? oldBig.bigUnit : String(st.BigUnit || '').trim();
+  var qtyBig = requireNumber_(it.qtyBig || 0, 'จำนวนซื้อ (' + bigUnit + ')' + line, { min: 0.0001 });
+  return { qtyBig: qtyBig, packSize: pack, bigUnit: bigUnit, qty: round2_(qtyBig * pack) };
 }
 
 /** ShipJSON lines; ones saved before รับเข้า/ใช้/เหลือ ({qty}) read as รับเข้า = qty, nothing used, รับกลับ. */
@@ -4343,7 +4381,7 @@ function saveRecord(token, record) {
       });
       var withdrawItems = withdrawLines_(record, { rid: rid, patientId: patient.ID, wdById: wdById });
       var shipItems = shipLines_(record, { rid: rid, stockById: stockById, sales: sales, overridesByItem: stockPriceOverridesByItem_(), oldLines: isNew ? [] : parseLineItems_(existing.ShipJSON) });
-      var msgInItems = msgInLines_(record, { stockById: stockById });
+      var msgInItems = msgInLines_(record, { stockById: stockById, oldInLines: isNew ? [] : parseLineItems_(existing.MsgInJSON) });
       var ownMedItems = inLines_(record.ownMedItems, !!record.useOwnMed, 'ถือยาเข้า', { stockById: stockById }, true);
       var oralGroup = oralLines_(record, { stockById: stockById, oldLines: isNew ? [] : parseLineItems_(existing.OralJSON) });
 
@@ -4607,20 +4645,22 @@ function buildOpdSheetData_(rid) {
   // รายการยา by where it came from (ที่มายา), each under its own header; quantities only — no money on the ใบ OPD.
   // ยาเบิก / ยาฝาก / ยาถือเข้า always show (blank lines to write in); ซื้อยาเพิ่ม / พัสดุ only when there are any.
   // ใช้ X · ฝาก / รับกลับ (รับเข้า − ใช้) · หมายเหตุ. A line without keep (saved before รับกลับ existed) was ฝาก.
+  // ซื้อ / รับเข้าเป็นหน่วยใหญ่: 'ซื้อ 2 กล่อง · '
+  var boxNote = function (l, verb) { return l.unitMode === 'big' ? verb + ' ' + (Number(l.qtyBig) || 0) + ' ' + (l.bigUnit || 'หน่วยใหญ่') + ' · ' : ''; };
   var keepNote = function (l, qtyIn, defKeep) {
     var left = round2_((Number(qtyIn) || 0) - (Number(l.qtyUsed) || 0)), keep = l.keep || defKeep || 'deposit';
     return 'ใช้ ' + (l.qtyUsed || 0) + (left > 0 ? (keep === 'deposit' ? ' · ฝาก ' + left + (l.expiry ? ' (หมดอายุ ' + l.expiry + ')' : '') : ' · รับกลับ ' + left) : '') + (l.note ? ' · ' + l.note : '');
   };
   var medGroups = [
-    { title: 'ยาเบิก (จัดยา-เบิกยา)', always: true, rows: parseLineItems_(r.WithdrawJSON).map(function (l) { return { name: withLoc(l), qty: l.qtyDispensed, note: keepNote(l, l.qtyDispensed) }; }) },
+    { title: 'ยาเบิก (จัดยา-เบิกยา)', always: true, rows: parseLineItems_(r.WithdrawJSON).map(function (l) { return { name: withLoc(l), qty: l.qtyDispensed, note: (l.unitMode === 'big' ? 'เบิก ' + l.qtyBig + ' ' + (l.bigUnit || 'หน่วยใหญ่') + ' · ' : '') + keepNote(l, l.qtyDispensed) }; }) },
     { title: 'ยาฝาก (ใช้จาก stock ฝาก' + (r.DepositFromPatientName ? ' ของ ' + r.DepositFromPatientName : '') + ')', always: true, rows: !isTrue_(r.UseDepositUse) ? [] : depositUseItemsOf_(r.DepositUseJSON).map(function (l) { return { name: withLoc(l), qty: l.qtyIn, note: keepNote(l, l.qtyIn) }; }) },
     { title: 'ยาถือเข้า', always: true, rows: !isTrue_(r.UseOwnMed) ? [] : ownMedItemsOf_(r.OwnMedJSON).map(function (l) { return { name: l.name, qty: l.qtyIn, note: (l.other ? 'ยาอื่นๆ · ' : '') + keepNote(l, l.qtyIn, 'return') }; }) },
     { title: 'ซื้อยาเพิ่ม', rows: !isTrue_(r.UseMedicine) ? [] : parseLineItems_(r.MedicineJSON).map(function (l) {
       return 'qtyDispensed' in l ? { name: withLoc(l), qty: l.qtyDispensed, note: (l.other ? 'ยาอื่นๆ · ' : '') + (l.unitMode === 'big' ? 'ซื้อ ' + l.qtyBig + ' ' + (l.bigUnit || 'หน่วยใหญ่') + ' · ' : '') + keepNote(l, l.qtyDispensed) } : { name: l.name || 'ยา', qty: '', note: '' };
     }) },
-    { title: 'จัดยารอส่ง', rows: !isTrue_(r.UseShip) ? [] : shipItemsOf_(r.ShipJSON).map(function (l) { return { name: withLoc(l), qty: l.qtyIn, note: keepNote(l, l.qtyIn, 'return') + ' · ตัดสต๊อกแล้ว · รอคิดเงินเซลล์' }; }) },
+    { title: 'จัดยารอส่ง', rows: !isTrue_(r.UseShip) ? [] : shipItemsOf_(r.ShipJSON).map(function (l) { return { name: withLoc(l), qty: l.qtyIn, note: boxNote(l, 'ซื้อ') + keepNote(l, l.qtyIn, 'return') + ' · ตัดสต๊อกแล้ว · รอคิดเงินเซลล์' }; }) },
     { title: 'พัสดุ/messenger เข้าคลินิก', rows: !isTrue_(r.UseMsgIn) ? [] : parseLineItems_(r.MsgInJSON).map(function (l) {
-      return { name: l.name, qty: l.qtyIn, note: (l.other ? 'ยาอื่นๆ · ' : '') + keepNote(l, l.qtyIn, 'return') }; // no Stock: plain name, like ยาถือเข้า
+      return { name: l.name, qty: l.qtyIn, note: (l.other ? 'ยาอื่นๆ · ' : '') + boxNote(l, 'รับเข้า') + keepNote(l, l.qtyIn, 'return') }; // no Stock: plain name, like ยาถือเข้า
     }) },
     { title: 'พัสดุ (ส่ง Messenger)', rows: !isTrue_(r.UseMessenger) ? [] : parseLineItems_(r.MessengerJSON).map(function (l) { return { name: withLoc(l), qty: l.qty, note: l.note || '' }; }) }
   ].filter(function (g) { return g.always || g.rows.length; });
@@ -4813,6 +4853,7 @@ function mapWithdrawalOut_(w, showCost, stockById) {
     salesId: w.SalesID, salesName: w.SalesName, itemId: w.ItemID, itemName: w.ItemName, qty: Number(w.Qty) || 0,
     recordId: w.RecordID || '', note: w.Note || '', createdBy: w.CreatedBy, photoIds: parseIdList_(w.PhotoFileIds)
   };
+  if (w.UnitMode === 'big') { out.unitMode = 'big'; out.qtyBig = Number(w.QtyBig) || 0; out.bigUnit = w.BigUnit || ''; out.packSize = Number(w.PackSize) || 0; }
   if (showCost) { out.unitCost = Number(w.UnitCost) || 0; out.amount = Number(w.Amount) || 0; }
   return out;
 }
@@ -5027,7 +5068,7 @@ function getQueueBoard(token, date) {
   });
 }
 
-/** payload: {date, patientId, salesId, note, photoFileIds?, lines:[{itemId, qty}]} — one MedWithdrawals row per line (all sharing a BatchID), each taken out of Stock, plus the บันทึกการรักษา (จัดยาแล้ว) they belong to. Returns {ids, recordId}. */
+/** payload: {date, patientId, salesId, note, photoFileIds?, lines:[{itemId, qty, unitMode?}]} (unitMode 'big': qty is หน่วยใหญ่, taken out as qty × PackSize หน่วยย่อย) — one MedWithdrawals row per line (all sharing a BatchID), each taken out of Stock, plus the บันทึกการรักษา (จัดยาแล้ว) they belong to. Returns {ids, recordId}. */
 function saveMedWithdrawal(token, payload) {
   return safeCall_(function () {
     var session = requireAuth_(token, 'staff');
@@ -5066,14 +5107,26 @@ function saveMedWithdrawal(token, payload) {
         if (!qty) throw ValidationError_('จำนวนต้องมากกว่า 0' + line);
         var cost = Number(item.CostPrice) || 0;
         // ราคาขาย of this เซลล์ (Sale agent > Sale group > Standard, tier by qty) — for รายงานรายเซลล์'s ส่วนต่าง.
-        var price = unitPriceForQty_(resolveItemPrices_(item, ovrByItem[item.ItemID], who).prices, qty);
+        var table = resolveItemPrices_(item, ovrByItem[item.ItemID], who);
+        var price = unitPriceForQty_(table.prices, qty);
+        var big = {};
+        if (l.unitMode === 'big') { // หน่วยใหญ่: tier by box count from the big table; stock, cost and price per หน่วยย่อย
+          var pack = packSizeOf_(item);
+          if (!pack) throw ValidationError_('ยานี้ยังไม่ได้ตั้งหน่วยใหญ่ / จำนวนชิ้นต่อหน่วยใหญ่' + line);
+          var bigPrice = unitPriceForQty_(table.bigPrices, qty), bigCost = numOrNull_(item.BigCostPrice);
+          big = { UnitMode: 'big', QtyBig: qty, BigUnit: String(item.BigUnit || '').trim(), PackSize: pack };
+          qty = round2_(qty * pack);
+          cost = bigCost != null ? bigCost / pack : cost;
+          price = bigPrice == null ? null : bigPrice / pack;
+        }
         take[item.ItemID] = round2_((take[item.ItemID] || 0) + qty);
         return {
           Date: payload.date, PatientID: patient.ID || '', PatientName: patientName, Phone: patient.Phone || '',
           SalesID: sales.SalesID, SalesName: sales.Name, ItemID: item.ItemID, ItemName: item.Name,
           Qty: qty, UnitCost: cost, Amount: round2_(qty * cost), UnitPrice: price == null ? '' : price, SaleAmount: price == null ? '' : round2_(qty * price),
           Note: payload.note || '', CreatedBy: session.username, CreatedAt: nowStr_(),
-          RecordID: '', PhotoFileIds: JSON.stringify(cleanPhotoIds_(payload.photoFileIds))
+          RecordID: '', PhotoFileIds: JSON.stringify(cleanPhotoIds_(payload.photoFileIds)),
+          UnitMode: big.UnitMode || '', QtyBig: big.QtyBig || '', BigUnit: big.BigUnit || '', PackSize: big.PackSize || ''
         };
       });
       var batchId = 'WB' + nextSeq_('WITHDRAW_BATCH', 5); // groups this save's lines
@@ -5090,7 +5143,7 @@ function saveMedWithdrawal(token, payload) {
         CreatedBy: session.username, CreatedAt: nowStr_(), UpdatedAt: nowStr_(),
         SalesCommissionPct: Number(sales.CommissionRate) || 0, SalesShare: 0, VisitStatus: 'dispensed', StockApplied: 'TRUE',
         WithdrawJSON: JSON.stringify(rows.map(function (r) {
-          return { withdrawId: r.WithdrawID, itemId: r.ItemID, name: r.ItemName, qtyDispensed: r.Qty, qtyUsed: r.Qty, qtyDeposit: 0, expiry: '' };
+          return withdrawBigInfo_(r, { withdrawId: r.WithdrawID, itemId: r.ItemID, name: r.ItemName, qtyDispensed: r.Qty, qtyUsed: r.Qty, qtyDeposit: 0, expiry: '' });
         }))
       };
       applyDoctorShares_(rec, []); // no doctor yet: หัตถการ lines name theirs
@@ -5102,6 +5155,12 @@ function saveMedWithdrawal(token, payload) {
       lock.releaseLock();
     }
   });
+}
+
+/** Copies a MedWithdrawals row's หน่วยใหญ่ info (เบิกเป็นกล่อง) onto record line o, for display. */
+function withdrawBigInfo_(w, o) {
+  if (w.UnitMode === 'big') { o.unitMode = 'big'; o.qtyBig = Number(w.QtyBig) || 0; o.bigUnit = w.BigUnit || ''; }
+  return o;
 }
 
 /**
@@ -5265,7 +5324,7 @@ function salesReportRows_(keep, src) {
         date: d, sortKey: String(w.CreatedAt), patientName: w.PatientName, salesId: w.SalesID, salesName: w.SalesName || '', itemId: w.ItemID, itemName: w.ItemName,
         qty: Number(w.Qty) || 0, unitCost: Number(w.UnitCost) || 0,
         unitPrice: w.UnitPrice !== '' && w.UnitPrice != null ? Number(w.UnitPrice) || 0 : priceNow(w.ItemID, w.SalesID, Number(w.Qty) || 0),
-        remark: '', clinicCharged: false
+        remark: '', clinicCharged: false, bigNote: w.UnitMode === 'big' ? (Number(w.QtyBig) || 0) + ' ' + (w.BigUnit || 'หน่วยใหญ่') : ''
       });
     });
     ((src && src.records) || getRows_(getSheet_(CONFIG.SHEETS.RECORDS))).forEach(function (r) {
@@ -5281,7 +5340,8 @@ function salesReportRows_(keep, src) {
           unitPrice: l.salePrice != null && l.salePrice !== '' ? Number(l.salePrice) || 0 : (priceNow(l.itemId, r.SalesID, Number(l.qtyDispensed) || 0) || Number(l.unitPrice) || 0),
           customerPrice: Number(l.unitPrice) || 0,
           // คลินิกเก็บเงินลูกค้าเอง (ยอดรับชำระของ OPD) — not part of what the clinic collects from the เซลล์.
-          remark: 'ซื้อยาเพิ่ม · คลินิกเก็บเงิน (OPD ' + r.RID + ')', clinicCharged: true, recordId: r.RID, note: l.note || ''
+          remark: 'ซื้อยาเพิ่ม · คลินิกเก็บเงิน (OPD ' + r.RID + ')', clinicCharged: true, recordId: r.RID, note: l.note || '',
+          bigNote: l.unitMode === 'big' ? l.qtyBig + ' ' + (l.bigUnit || 'หน่วยใหญ่') : ''
         });
       });
     });
@@ -5351,6 +5411,7 @@ function getShipReport(token, opts) {
         rows.push({
           rid: r.RID, lineId: l.lineId || '', date: d, sortKey: String(r.CreatedAt), patientName: r.PatientName, salesId: r.SalesID || '', salesName: r.SalesName || '',
           itemName: l.name, loc: l.loc || '', unit: unitById[l.itemId] || '', qty: qty,
+          bigNote: l.unitMode === 'big' ? (Number(l.qtyBig) || 0) + ' ' + (l.bigUnit || 'หน่วยใหญ่') : '',
           unitCost: cost, costAmount: round2_(qty * cost), salePrice: sale, saleAmount: sale == null ? null : round2_(qty * sale),
           status: status, billedAt: l.billedAt || '', billedBy: l.billedBy || ''
         });
