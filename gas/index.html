@@ -2981,8 +2981,8 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       chipGroup('medication', 'รายการซื้อยาเพิ่ม', r.medicineItems, function (m) {
         return esc(m.name) + (m.loc ? ' [' + esc(stockName(m.loc)) + ']' : '') + (m.unitMode === 'big' ? ' · ซื้อ ' + bigQtyText(m) : '') + ('qtyDispensed' in m ? inUseText(m, m.qtyDispensed) : '') + (Number(m.amount) > 0 ? ' · ' + money(m.amount) : '');
       }) +
-      chipGroup('medication', 'รายการถือยาเข้า', r.ownMedItems, function (m) { return esc(m.name) + (m.other ? ' (อื่นๆ)' : '') + inUseText(m, m.qtyIn, 'return'); }) +
-      chipGroup('medication', 'รายการยาฝาก' + (r.depositPatientName ? ' (ยาฝากของ ' + r.depositPatientName + ')' : ''), r.depositUseItems, function (m) { return esc(m.name) + inUseText(m, m.qtyIn); }) +
+      chipGroup('medication', 'รายการถือยาเข้า', r.ownMedItems, function (m) { return esc(m.name) + (m.other ? ' (อื่นๆ)' : '') + (m.unitMode === 'big' ? ' · นำมา ' + bigQtyText(m) : '') + inUseText(m, m.qtyIn, 'return'); }) +
+      chipGroup('medication', 'รายการยาฝาก' + (r.depositPatientName ? ' (ยาฝากของ ' + r.depositPatientName + ')' : ''), r.depositUseItems, function (m) { return esc(m.name) + (m.unitMode === 'big' ? ' · เบิก ' + bigQtyText(m) : '') + inUseText(m, m.qtyIn); }) +
       chipGroup('local_shipping', 'รายการพัสดุ', r.messengerItems, function (m) { return esc(m.name) + (m.loc ? ' [' + esc(stockName(m.loc)) + ']' : '') + ' ×' + esc(m.qty) + (m.note ? ' · ' + esc(m.note) : ''); }) +
       chipGroup('inventory_2', 'จัดยารอส่ง (ไม่คิดเงิน)', r.shipItems, function (m) { return esc(m.name) + (m.loc ? ' [' + esc(stockName(m.loc)) + ']' : '') + (m.unitMode === 'big' ? ' · ซื้อ ' + bigQtyText(m) : '') + inUseText(m, m.qtyIn != null ? m.qtyIn : m.qty, 'return') + (m.status === 'billed' ? ' · คิดเงินเซลล์แล้ว' : ' · รอคิดเงินเซลล์'); }) +
       chipGroup('local_shipping', 'พัสดุ/messenger เข้าคลินิก', r.msgInItems, function (m) { return esc(m.name) + (m.other ? ' (อื่นๆ)' : '') + (m.unitMode === 'big' ? ' · รับเข้า ' + bigQtyText(m) : '') + inUseText(m, m.qtyIn, 'return'); }) +
@@ -3683,7 +3683,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var keepName = on && !line.itemId ? String(typed || '').trim() : '';
     line.other = !!on; line.itemId = ''; line.name = keepName;
     if (p[0] === 'msgInItems' || p[0] === 'ownMedItems') line.keep = 'return';
-    if (p[0] === 'msgInItems' && line.unitMode === 'big') setInUnitMode(p[0], line, 'small');
+    if ((p[0] === 'msgInItems' || p[0] === 'ownMedItems') && line.unitMode === 'big') setInUnitMode(p[0], line, 'small');
     if (p[0] === 'oralItems') { line._priceTyped = false; line.unitPrice = ''; recalcOralLine(line); }
     render(); updateRecordPreview();
     var focusEl = document.getElementById(on ? p[0] + 'Other' + p[1] : ({ ownMedItems: 'ownMedPick', msgInItems: 'msgInPick', oralItems: 'oralPick' })[p[0]] + p[1]);
@@ -4007,7 +4007,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       var msg = depositUseWarning(d, i);
       var warn = document.getElementById('depWarn' + i);
       if (warn) { warn.textContent = msg; warn.style.display = msg ? 'block' : 'none'; }
-      var input = document.querySelector('[data-bind="depositUseItems.' + i + '.qtyIn"]');
+      var input = document.querySelector('[data-bind="depositUseItems.' + i + '.qtyIn"], [data-bind="depositUseItems.' + i + '.qtyBig"]');
       if (input) input.style.borderColor = msg ? 'var(--red-dark)' : '';
     });
   }
@@ -4238,9 +4238,11 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var ownMedRows = inTable(d.ownMedItems, 'จากรายการยา หรืออื่นๆ', 'ลูกค้านำมา', function (m, i) {
       var p = 'ownMedItems.' + i + '.';
       return [dispCell(anyStockPick('ownMedItems', i, m, 'ownMedPick', true) + lineNoteInput('ownMedItems', i, m)),
-        dispCell(numInput(p + 'qtyIn', m.qtyIn) + unitCap(m.itemId)), dispCell(numInput(p + 'qtyUsed', m.qtyUsed) + unitCap(m.itemId)),
+        dispCell('<div id="inUnit-ownMedItems-' + i + '">' + inUnitCellHtml('ownMedItems', i, m) + '</div>'),
+        dispCell('<div id="inQty-ownMedItems-' + i + '">' + inQtyCellHtml('ownMedItems', i, m) + '</div>'),
+        dispCell('<div id="inUsed-ownMedItems-' + i + '">' + inUsedCellHtml('ownMedItems', i, m) + '</div>'),
         dispCell(lineLeftCell('ownMedItems', i)), removeBtn('remove-line-row', 'ownMedItems:' + i)];
-    });
+    }, { unit: true, unitSub: 'ที่นำมา' });
 
     // รายการยาฝาก — เบิกจากยาฝากของลูกค้า / ใช้ / ที่เหลือ ฝาก (อยู่ในยาฝากต่อ) หรือ รับกลับ (ตัดออกทั้งหมด). Not charged.
     var depositOpts = depositUseOptions(d), fromOther = d.depositFrom === 'other';
@@ -4268,11 +4270,12 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       inTable(d.depositUseItems, fromOther ? 'ยาฝากของ ' + (d.depositPatientName || '') : 'ยาฝากของลูกค้า', 'เบิกจากยาฝาก', function (m, i) {
         var warn = depositUseWarning(d, i), p = 'depositUseItems.' + i + '.';
         return [dispCell(bindSelect(p + 'itemId', [{ value: '', label: '— เลือกยาฝาก —' }].concat(depositOpts)) + lineNoteInput('depositUseItems', i, m)),
-          dispCell(numInput(p + 'qtyIn', m.qtyIn).replace('style="', 'style="' + (warn ? 'border-color:var(--red-dark);' : '')) +
+          dispCell('<div id="inUnit-depositUseItems-' + i + '">' + inUnitCellHtml('depositUseItems', i, m) + '</div>'),
+          dispCell('<div id="inQty-depositUseItems-' + i + '">' + inQtyCellHtml('depositUseItems', i, m).replace('style="', 'style="' + (warn ? 'border-color:var(--red-dark);' : '')) + '</div>' +
             '<div id="depWarn' + i + '" style="font-size:11px;color:var(--red-dark);margin-top:3px;line-height:1.3;' + (warn ? '' : 'display:none') + '">' + esc(warn) + '</div>'),
-          dispCell(numInput(p + 'qtyUsed', m.qtyUsed) + unitCap(m.itemId)),
+          dispCell('<div id="inUsed-depositUseItems-' + i + '">' + inUsedCellHtml('depositUseItems', i, m) + '</div>'),
           dispCell(lineLeftCell('depositUseItems', i)), removeBtn('remove-line-row', 'depositUseItems:' + i)];
-      }))));
+      }, { unit: true, unitSub: 'ที่เบิก' }))));
 
     // รายการพัสดุ — ยา sent out by parcel: picked from stock A/B and taken out of stock; not charged.
     var messengerRows = d.messengerItems.map(function (m, i) {
@@ -4928,8 +4931,8 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     return '<tr data-action="stock-history" data-arg="' + esc(s.id) + '" title="คลิกเพื่อดูประวัติการเคลื่อนไหว" style="cursor:pointer' + (open ? ';background:var(--hover-bg)' : '') + '">' +
       '<td style="padding:10px 12px">' + esc(s.name) + '</td>' +
       '<td>' + esc(s.category) + '</td>' +
-      '<td>' + stockNumCell(s.minQty) + '</td>' +
-      '<td style="white-space:nowrap">' + esc(qty) + ' ' + esc(s.unit) + qtyBadge + dateNote + '</td>' +
+      '<td' + (isMed ? ' style="white-space:nowrap"' : '') + '>' + (isMed ? stockQtyCell(s, s.minQty, true) : stockNumCell(s.minQty)) + '</td>' +
+      '<td style="white-space:nowrap">' + (isMed ? stockQtyCell(s, qty, true) : esc(qty) + ' ' + esc(s.unit)) + qtyBadge + dateNote + '</td>' +
       (isMed ? '<td style="white-space:nowrap">' + stockPackCell(s) + '</td>' + (showCost ? '<td style="white-space:nowrap">' + stockBigSmallCell(s, s.bigCostPrice, s.costPrice) + '</td>' : '') + (s.prices || []).map(function (p, i) {
         // ตัวเลขสีจาง = the ราคา of a lower level (the selected group/agent has no table of its own for this ยา); แดง = ต่ำกว่าทุน
         var faded = priceViewLevel() !== 'standard' && (s.priceSource || 'standard') !== priceViewLevel();
@@ -4939,6 +4942,22 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       }).join('') +
         '<td>' + priceSourceBadge(s.priceSource) + '</td>' : '') +
       actions + '</tr>';
+  }
+  /** A จำนวน in หน่วยย่อย written as หน่วยใหญ่ + the rest: "4 กล่อง 3 ขวด" ('' when the item has no หน่วยใหญ่ or qty ≤ 0). */
+  function bigSmallQtyText(s, qty) {
+    var n = Number(qty), pack = Number(s && s.packSize);
+    if (!hasBigUnit(s) || qty == null || qty === '' || !(n > 0)) return '';
+    var boxes = Math.floor(n / pack + 1e-9), rest = Math.round((n - boxes * pack) * 100) / 100;
+    return (boxes ? boxes.toLocaleString('en-US') + ' ' + s.bigUnit : '') + (rest ? (boxes ? ' ' : '') + rest.toLocaleString('en-US') + ' ' + (s.unit || 'ชิ้น') : '');
+  }
+  /** Stock list จำนวน cell: หน่วยใหญ่ + หน่วยย่อย on top, the total in หน่วยย่อย under it (just the total for a one-unit item). */
+  function stockQtyCell(s, qty, withUnit) {
+    if (qty == null || qty === '') return '<span style="color:var(--muted)">-</span>';
+    var total = esc(Number(qty).toLocaleString('en-US')) + (withUnit && s.unit ? ' ' + esc(s.unit) : '');
+    var bs = bigSmallQtyText(s, qty);
+    if (!bs) return total;
+    return '<div style="font-weight:600;line-height:1.35">' + esc(bs) + '</div>' +
+      '<div style="font-size:11.5px;color:var(--muted);line-height:1.35">รวม ' + esc(Number(qty).toLocaleString('en-US')) + ' ' + esc(s.unit || 'ชิ้น') + '</div>';
   }
   /** The item has a หน่วยใหญ่ (name + จำนวนชิ้น > 0). */
   function hasBigUnit(s) { return !!(s && s.bigUnit && Number(s.packSize) > 0); }
@@ -5271,7 +5290,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   /* ---- เพิ่ม/แก้ไข รายการ ---- */
   function newStockModal() {
     var blanks = function () { return STOCK_PRICE_TIERS.map(function () { return ''; }); };
-    openModal('stock', { type: state.stock.type, loc: state.stock.loc, name: '', category: (state.master.stockCategories[0] || {}).name || '', unit: '', minQty: '', qty: 0, costPrice: '', prices: blanks(), bigUnit: '', packSize: '', bigCostPrice: '', bigPrices: blanks(), _autoBig: {}, _hadBig: false, priceTarget: null });
+    openModal('stock', { type: state.stock.type, loc: state.stock.loc, name: '', category: (state.master.stockCategories[0] || {}).name || '', unit: '', minQty: '', qty: 0, costPrice: '', prices: blanks(), bigUnit: '', packSize: '', bigCostPrice: '', bigPrices: blanks(), _autoBig: {}, _hadBig: false, _units: 'two', priceTarget: null });
   }
   function editStockModal(id) {
     var s = stockItemById(id);
@@ -5299,7 +5318,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       minQty: blank(s.minQty), costPrice: blank(s.costPrice),
       prices: STOCK_PRICE_TIERS.map(function (t, i) { return blank(std[i]); }),
       bigUnit: s.bigUnit || '', packSize: blank(s.packSize), bigCostPrice: blank(s.bigCostPrice),
-      bigPrices: STOCK_PRICE_TIERS.map(function (t, i) { return blank(stdBig[i]); }), _autoBig: {}, _hadBig: hasBigUnit(s),
+      bigPrices: STOCK_PRICE_TIERS.map(function (t, i) { return blank(stdBig[i]); }), _autoBig: {}, _hadBig: hasBigUnit(s), _units: hasBigUnit(s) ? 'two' : 'one',
       priceTarget: target
     }));
   }
@@ -5315,7 +5334,8 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var typeOpts = STOCK_TABS.map(function (t) { return { value: t.id, label: stockTypeLabel(t.id) }; });
     var typeLabel = stockTypeLabel(d.type);
     var optNum = function (path) { return bindInput(path, 'number', 'min="0" step="any" data-blank-ok'); };
-    var unitName = d.unit || 'หน่วยย่อย', bigName = d.bigUnit || 'หน่วยใหญ่';
+    var oneUnit = d.type === 'medicine' && d._units === 'one'; // หน่วยเดียว: no หน่วยใหญ่ fields / prices
+    var unitName = d.unit || (oneUnit ? 'หน่วย' : 'หน่วยย่อย'), bigName = d.bigUnit || 'หน่วยใหญ่';
     var priceGrid = function (base, uname) {
       return '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0 12px">' +
         STOCK_PRICE_TIERS.map(function (t, i) { return field('จำนวน ' + t + ' ' + (uname || 'ชิ้น'), optNum(base + '.' + i)); }).join('') + '</div>';
@@ -5335,8 +5355,9 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
           ? 'แก้ตารางราคาเฉพาะของ' + esc(tgt.label) + ' · '
           : 'ยังไม่มีตารางราคาเฉพาะ ช่องด้านล่างเริ่มจากราคาที่ใช้อยู่ตอนนี้ (' + esc(PRICE_SOURCE_LABELS[tgt.from] || tgt.from) + ') บันทึกแล้วจะเป็นตารางของ' + esc(tgt.label) + ' · ') +
           'ใช้ทั้งตาราง ช่องว่าง = ไม่มีราคาขั้นนั้น (ไม่ดึงจากระดับอื่น) · ล้างทุกช่องแล้วบันทึก = กลับไปใช้ราคาระดับล่าง</div>' +
-        unitBox('ราคาหน่วยย่อย', 'ต่อ ' + unitName, priceGrid('priceTarget.prices', unitName)) +
-        unitBox('ราคาหน่วยใหญ่', 'ต่อ ' + bigName + ' · จำนวนตามจำนวน' + bigName, bigHint + priceGrid('priceTarget.bigPrices', bigName)) +
+        (oneUnit ? unitBox('ราคาขาย', 'ต่อ ' + unitName, priceGrid('priceTarget.prices', unitName)) :
+          unitBox('ราคาหน่วยใหญ่', 'ต่อ ' + bigName + ' · จำนวนตามจำนวน' + bigName, bigHint + priceGrid('priceTarget.bigPrices', bigName)) +
+          unitBox('ราคาหน่วยย่อย', 'ต่อ ' + unitName, priceGrid('priceTarget.prices', unitName))) +
         '<div id="stockCostWarn" style="font-size:12px;color:var(--red-dark);margin:2px 0 6px">' + belowCostWarning(d) + '</div>' +
         '<button class="btn" data-action="clear-price-target" style="margin-bottom:4px"><span class="ms">backspace</span> ล้างราคาเฉพาะ</button>';
     } else if (d.type === 'oral') {
@@ -5344,8 +5365,9 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
         (isAdmin() ? field('ราคาทุน/หน่วย', optNum('costPrice')) : '') + field('ราคาขาย/หน่วย', optNum('prices.0')) + '</div>';
     } else if (d.type === 'medicine') {
       priceFields = '<div style="margin-bottom:6px"><label style="font-size:12px;color:var(--text-2)">ราคาทุน / ราคาขาย (Standard)</label></div>' +
-        unitBox('ราคาหน่วยย่อย', 'ต่อ ' + unitName, (isAdmin() ? field('ราคาทุน / ' + unitName, optNum('costPrice')) : '') + priceGrid('prices', unitName)) +
-        unitBox('ราคาหน่วยใหญ่', 'ต่อ ' + bigName + ' · ราคาขายตามจำนวน' + bigName, bigHint + (isAdmin() ? field('ราคาทุน / ' + bigName, optNum('bigCostPrice')) : '') + priceGrid('bigPrices', bigName)) +
+        (oneUnit ? unitBox('ราคา', 'ต่อ ' + unitName, (isAdmin() ? field('ราคาทุน / ' + unitName, optNum('costPrice')) : '') + priceGrid('prices', unitName)) :
+          unitBox('ราคาหน่วยใหญ่', 'ต่อ ' + bigName + ' · ราคาขายตามจำนวน' + bigName, bigHint + (isAdmin() ? field('ราคาทุน / ' + bigName, optNum('bigCostPrice')) : '') + priceGrid('bigPrices', bigName)) +
+          unitBox('ราคาหน่วยย่อย', 'ต่อ ' + unitName, (isAdmin() ? field('ราคาทุน / ' + unitName, optNum('costPrice')) : '') + priceGrid('prices', unitName))) +
         '<div style="font-size:11.5px;color:var(--muted);margin:2px 0 6px">ราคาของ Sale group / Sale agent แก้ได้โดยเลือกกลุ่มหรือเซลล์ที่ตัวกรองด้านบนก่อน แล้วกดแก้ไข</div>' +
         '<div id="stockCostWarn" style="font-size:12px;color:var(--red-dark);margin-bottom:6px">' + belowCostWarning(d) + '</div>';
     }
@@ -5357,11 +5379,19 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       '</div>' +
       field('ชื่อ' + typeLabel, bindInput('name')) +
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' +
-        field('หมวดหมู่', catSelectHtml('category', catOpts)) + field(d.type === 'medicine' ? 'หน่วยย่อย / หน่วยนับ (เช่น ขวด)' : 'หน่วยนับ', bindInput('unit')) +
-        (d.type === 'medicine' ? field('หน่วยใหญ่ (เช่น กล่อง)', bindInput('bigUnit')) + field('จำนวนชิ้นต่อหน่วยใหญ่', optNum('packSize')) : '') +
-        field('จำนวนสต๊อกขั้นต่ำ', optNum('minQty')) +
+        field('หมวดหมู่', catSelectHtml('category', catOpts)) +
+        (d.type !== 'medicine' ? field('หน่วยนับ', bindInput('unit')) :
+          field('รูปแบบหน่วย', bindSelect('_units', [{ value: 'two', label: 'หน่วยใหญ่ + หน่วยย่อย' }, { value: 'one', label: 'หน่วยเดียว (ไม่มีหน่วยย่อย)' }]))) +
+      '</div>' +
+      (d.type !== 'medicine' ? '' : oneUnit
+        ? '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' + field('หน่วย (เช่น กล่อง, ขวด, หลอด)', bindInput('unit')) + '<div></div></div>'
+        : '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0 12px">' +
+            field('หน่วยใหญ่ (เช่น กล่อง)', bindInput('bigUnit')) + field('หน่วยย่อย (เช่น ขวด)', bindInput('unit')) +
+            field('จำนวน' + (d.unit || 'หน่วยย่อย') + 'ต่อ 1 ' + (d.bigUnit || 'หน่วยใหญ่'), optNum('packSize')) + '</div>') +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' +
+        field('จำนวนสต๊อกขั้นต่ำ' + (d.type === 'medicine' && !oneUnit ? ' (' + (d.unit || 'หน่วยย่อย') + ')' : ''), optNum('minQty')) +
         // An existing item's quantity only changes through ปรับสต๊อก/อัพเดตสต๊อก (so it lands in the history).
-        (d.id ? '' : field('จำนวนคงเหลือเริ่มต้น', bindInput('qty', 'number', 'min="0"'))) +
+        (d.id ? '' : field('จำนวนคงเหลือเริ่มต้น' + (d.type === 'medicine' && !oneUnit ? ' (' + (d.unit || 'หน่วยย่อย') + ')' : ''), bindInput('qty', 'number', 'min="0"'))) +
       '</div>' +
       priceFields + saveBtn();
   }
@@ -5405,6 +5435,15 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     });
   }
   function saveStockModal() {
+    var d = state.draft;
+    if (d.type === 'medicine' && d._units === 'one') {
+      var none = function () { return STOCK_PRICE_TIERS.map(function () { return ''; }); };
+      d.bigUnit = ''; d.packSize = ''; d.bigCostPrice = ''; d.bigPrices = none();
+      if (d.priceTarget) d.priceTarget.bigPrices = none();
+    } else if (d.type === 'medicine' && !(String(d.bigUnit || '').trim() && Number(d.packSize) > 0 && String(d.unit || '').trim())) {
+      toast('error', 'กรุณาระบุหน่วยใหญ่ หน่วยย่อย และจำนวนหน่วยย่อยต่อหน่วยใหญ่ (หรือเลือก หน่วยเดียว)');
+      return;
+    }
     resolveNewCategories('stock', [{ obj: state.draft, key: 'category' }]).then(function () { return call('saveStockItem', session.token, state.draft); }).then(function () { toast('success', 'บันทึกแล้ว'); closeModal(); afterStockLogWrite(); refreshStockSuggestCache(); });
   }
 
@@ -8484,6 +8523,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     }
     // The stock form shows ราคาทุน/ราคาขาย only for ยา, so switching type redraws it.
     if (state.modal && state.modal.type === 'stock' && bindPath === 'type') { render(); return; }
+    if (state.modal && state.modal.type === 'stock' && bindPath === '_units') { state.draft._hadBig = hasBigUnit(state.draft); render(); return; }
     if (state.modal && state.modal.type === 'stockadjust') {
       if (bindPath === 'kind') { render(); return; } // label of the qty field depends on the kind
       var adjustPreview = document.getElementById('stockAdjustPreview');
@@ -8520,7 +8560,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       lp.itemId = lpItem ? lpItem.id : '';
       el.style.borderColor = lp.itemId || !lpText ? '' : 'var(--red-dark)';
       if (linePick[1] === 'msgInItems' || linePick[1] === 'ownMedItems' || linePick[1] === 'shipItems') { if (!lp.itemId) lp.keep = 'return'; patchLineLeft(linePick[1], lpIdx); }
-      if ((linePick[1] === 'msgInItems' || linePick[1] === 'shipItems') && lp.itemId !== lpPrev) {
+      if ((linePick[1] === 'msgInItems' || linePick[1] === 'shipItems' || linePick[1] === 'ownMedItems') && lp.itemId !== lpPrev) {
         if (lp.unitMode === 'big') setInUnitMode(linePick[1], lp, 'small');
         patchInLineCells(linePick[1], lpIdx);
       }
@@ -8535,15 +8575,16 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       }
       return;
     }
-    var inUnitSel = bindPath.match(/^(msgInItems|shipItems)\.(\d+)\.(unitMode|qtyBig)$/);
+    var inUnitSel = bindPath.match(/^(msgInItems|shipItems|ownMedItems|depositUseItems)\.(\d+)\.(unitMode|qtyBig)$/);
     if (inUnitSel) {
       var iuIdx = Number(inUnitSel[2]), iuLine = state.draft[inUnitSel[1]][iuIdx];
       if (!iuLine) return;
-      if (inUnitSel[3] === 'unitMode') { setInUnitMode(inUnitSel[1], iuLine, val); render(); return; }
+      if (inUnitSel[3] === 'unitMode') { setInUnitMode(inUnitSel[1], iuLine, val); render(); if (inUnitSel[1] === 'depositUseItems') refreshDepositWarnings(); return; }
       iuLine.qtyIn = Math.round((Number(iuLine.qtyBig) || 0) * (linePackSize(iuLine) || 1) * 100) / 100;
       var iuCap = document.getElementById('inQdCap-' + inUnitSel[1] + '-' + iuIdx);
       if (iuCap) iuCap.innerHTML = inQtyCap(iuLine);
       patchLineLeft(inUnitSel[1], iuIdx);
+      if (inUnitSel[1] === 'depositUseItems') refreshDepositWarnings();
       return;
     }
     var inQty = bindPath.match(/^(msgInItems|ownMedItems|depositUseItems|withdrawItems|shipItems)\.(\d+)\.(qtyIn|qtyUsed)$/);
@@ -8636,7 +8677,8 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       var dep = (depositSourceLots(state.draft) || []).filter(function (x) { return x.itemId === val; })[0];
       var useLine = state.draft.depositUseItems[Number(depositPick[1])];
       if (useLine) useLine.name = dep ? dep.name : (useLine.itemId ? useLine.name : '');
-      patchLineLeft('depositUseItems', Number(depositPick[1]));
+      if (useLine && useLine.unitMode === 'big') setInUnitMode('depositUseItems', useLine, 'small'); // another ยาฝาก: back to หน่วยเล็ก
+      if (useLine) patchInLineCells('depositUseItems', Number(depositPick[1]));
       refreshDepositWarnings();
       return;
     }
