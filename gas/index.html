@@ -1677,17 +1677,20 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
    * handler, so the line's existing linking (itemId, unit, ราคาขาย tier,
    * captions) runs unchanged; the input stays free text for names not in stock.
    */
+  /** A name for matching: spaces around it dropped, runs of spaces inside made one, lower case ("Botox " = "botox"). */
+  function normName(v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim().toLowerCase(); }
+  function sameName(a, b) { return normName(a) === normName(b); }
   function medPickOptions(type, q, loc, namesOnly) {
     // loc = the line's own Stock A/B dropdown: only that stock's items, shown by plain name.
     // namesOnly (ถือยาเข้า — the customer's own ยา, not taken from stock): each name once, no stock left.
     var lab = function (s) { return loc || namesOnly ? s.name : (s.label || s.name); };
-    var items = stockItemsOfType(type, loc), ql = String(q || '').trim().toLowerCase();
+    var items = stockItemsOfType(type, loc), ql = normName(q);
     if (namesOnly) {
       var seen = {};
-      items = items.filter(function (s) { var k = String(s.name).toLowerCase(); return seen[k] ? false : (seen[k] = true); });
+      items = items.filter(function (s) { var k = normName(s.name); return seen[k] ? false : (seen[k] = true); });
     }
-    var exact = items.some(function (s) { return lab(s).toLowerCase() === ql; });
-    return items.filter(function (s) { return !ql || exact || (lab(s) + ' ' + (s.category || '')).toLowerCase().indexOf(ql) > -1; }).map(function (s) {
+    var exact = items.some(function (s) { return normName(lab(s)) === ql; });
+    return items.filter(function (s) { return !ql || exact || normName(lab(s) + ' ' + (s.category || '')).indexOf(ql) > -1; }).map(function (s) {
       if (namesOnly) return { value: s.id, label: lab(s), sub: s.unit || '' };
       var left = Number(s.qty) || 0;
       return { value: s.id, label: lab(s), sub: left > 0 ? 'คงเหลือ ' + left + (s.unit ? ' ' + s.unit : '') : 'หมด', subWarn: left <= 0 };
@@ -1725,15 +1728,15 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   /** The stock item a picker text names: its "name [Stock X]" label, or a plain name only one item has. */
   function stockItemByPickText(type, text) {
     var t = String(text || '').trim(), items = stockItemsOfType(type);
-    var hit = items.filter(function (x) { return (x.label || x.name) === t; })[0];
+    var hit = items.filter(function (x) { return sameName(x.label || x.name, t); })[0];
     if (hit) return hit;
-    var named = items.filter(function (x) { return x.name === t; });
+    var named = items.filter(function (x) { return sameName(x.name, t); });
     return named.length === 1 ? named[0] : null;
   }
   function stockSuggestions(q) {
     if (!state.suggestCache.stock) return null;
-    var ql = q.trim().toLowerCase();
-    return stockItemsOfType(state.stock.type, state.stock.type === 'medicine' ? state.stock.loc : '').filter(function (s) { return String(s.name).toLowerCase().indexOf(ql) > -1; })
+    var ql = normName(q);
+    return stockItemsOfType(state.stock.type, state.stock.type === 'medicine' ? state.stock.loc : '').filter(function (s) { return normName(s.name).indexOf(ql) > -1; })
       .slice(0, 8).map(function (s) { return { id: s.id, primary: s.name, secondary: s.category + (s.unit ? ' · ' + s.unit : ''), commitText: s.name }; });
   }
   function expenseSuggestionsAsync(q) {
@@ -4970,7 +4973,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     if (qty == null || qty === '') return '<span style="color:var(--muted)">-</span>';
     var total = esc(Number(qty).toLocaleString('en-US')) + (withUnit && s.unit ? ' ' + esc(s.unit) : '');
     var bs = bigSmallQtyText(s, qty);
-    if (!bs) return total;
+    if (!bs || Number(qty) < Number(s.packSize)) return total; // less than one หน่วยใหญ่: just the total
     return '<div style="font-weight:600;line-height:1.35">' + esc(bs) + '</div>' +
       '<div style="font-size:11.5px;color:var(--muted);line-height:1.35">รวม ' + esc(Number(qty).toLocaleString('en-US')) + ' ' + esc(s.unit || 'ชิ้น') + '</div>';
   }
@@ -5134,7 +5137,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   function stockSummaryRows() {
     var S = state.stock.sum, q = String(S.q || '').trim().toLowerCase();
     return ((S.data && S.data.items) || []).filter(function (it) {
-      return (!S.stock || it.stock === S.stock) && (!S.category || it.category === S.category) && (!q || String(it.name).toLowerCase().indexOf(q) > -1);
+      return (!S.stock || it.stock === S.stock) && (!S.category || it.category === S.category) && (!q || normName(it.name).indexOf(normName(q)) > -1);
     });
   }
   function stockSummaryView() {
@@ -5784,7 +5787,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
               '<td' + rs + '>' + esc(g.patientName) + (g.patientPending ? ' <span class="tag-badge" style="background:var(--amber-soft);font-size:10.5px">รออัพเดท</span>' : ' <span style="color:var(--muted)">(' + esc(g.phone) + ')</span>') + (g.note ? '<div style="font-size:11px;color:var(--muted);white-space:normal;max-width:220px">' + esc(g.note) + '</div>' : '') + '</td>' +
               '<td' + rs + '>' + (g.salesName ? esc(g.salesName) : '<span style="color:var(--muted)">-</span>') + '</td>') +
             '<td>' + esc(stockLabelById(w.itemId, w.itemName)) + '</td>' +
-            '<td style="text-align:right;white-space:nowrap">' + (w.unitMode === 'big' ? bigQtyText(w) + '<div style="font-size:11px;color:var(--muted)">(' + esc(w.qty) + (s && s.unit ? ' ' + esc(s.unit) : '') + ')</div>' : esc(w.qty) + (s && s.unit ? ' ' + esc(s.unit) : '')) + '</td>' +
+            '<td style="text-align:right;white-space:nowrap">' + (w.unitMode === 'big' ? bigQtyText(w) + '<div style="font-size:11px;color:var(--muted)">(' + esc(w.qty) + ((w.unit || (s && s.unit)) ? ' ' + esc(w.unit || s.unit) : '') + ')</div>' : esc(w.qty) + ((w.unit || (s && s.unit)) ? ' ' + esc(w.unit || s.unit) : '')) + '</td>' +
             (admin ? '<td style="text-align:right">' + money(w.unitCost) + '</td><td style="text-align:right;font-weight:600">' + money(w.amount) + '</td>' : '') +
             (i ? '' :
               '<td' + rs + '>' + status + '</td>' +
@@ -5949,7 +5952,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   /** Medicine stock id for an exact name match, or ''. */
   function stockItemIdByName(name, loc) {
     var t = String(name || '').trim();
-    var s = loc ? stockItemsOfType('medicine', loc).filter(function (x) { return x.name === t || (x.label || x.name) === t; })[0] : stockItemByPickText('medicine', name);
+    var s = loc ? stockItemsOfType('medicine', loc).filter(function (x) { return sameName(x.name, t) || sameName(x.label || x.name, t); })[0] : stockItemByPickText('medicine', name);
     return s ? s.id : '';
   }
   function saveWithdrawModal() {
@@ -6010,7 +6013,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var q = (state.deposits.q || '').trim().toLowerCase(), f = state.deposits.filter;
     var filtered = !L ? null : L.filter(function (x) {
       if (f && expiryState(x.expiry) !== f) return false;
-      return !q || (x.patientName + ' ' + x.hn + ' ' + x.name).toLowerCase().indexOf(q) > -1;
+      return !q || normName(x.patientName + ' ' + x.hn + ' ' + x.name).indexOf(normName(q)) > -1;
     });
     var count = function (st) { return (L || []).filter(function (x) { return expiryState(x.expiry) === st; }).length; };
     var openLot = state.deposits.panel && state.deposits.panel.id;
@@ -6026,7 +6029,8 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
           '<td>' + esc(x.patientName) + (x.patientId ? '' : ' ' + pendingPatientBadge()) + '</td>' +
           '<td>' + esc(x.name) + '</td>' +
           '<td style="text-align:right;white-space:nowrap;font-weight:600">' + esc(x.qty) + (x.unit ? ' ' + esc(x.unit) : '') +
-            (x.qtyDeposited != null && x.qtyDeposited !== x.qty ? '<div style="font-size:11px;color:var(--muted);font-weight:400">จากที่ฝาก ' + esc(x.qtyDeposited) + '</div>' : '') + '</td>' +
+            (x.packSize && x.qty >= x.packSize ? '<div style="font-size:11px;color:var(--text-2);font-weight:400">(' + esc(bigSmallQtyText(x, x.qty)) + ')</div>' : '') +
+            (x.qtyDeposited != null && x.qtyDeposited !== x.qty ? '<div style="font-size:11px;color:var(--muted);font-weight:400">จากที่ฝาก ' + esc(x.qtyDeposited) + (x.unit ? ' ' + esc(x.unit) : '') + '</div>' : '') + '</td>' +
           '<td style="white-space:nowrap">' + expiryBadge(x.expiry) + '</td>' +
           '<td style="white-space:nowrap">' + (x.recordId ? '<a href="javascript:void(0)" data-action="view-record" data-arg="' + esc(x.recordId) + '" style="color:var(--accent);text-decoration:none">' + esc(x.recordId) + '</a>' : '<span style="color:var(--muted)">-</span>') + '</td>' +
           '<td style="text-align:right"><button class="btn" data-action="edit-deposit" data-arg="' + esc(x.id) + '" title="แก้ไขวันหมดอายุ / จำนวน"><span class="ms">edit</span></button></td>' +
@@ -6069,7 +6073,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var q = (u.q || '').trim().toLowerCase();
     var rows = !D ? null : D.rows.filter(function (r) {
       if (u.kind && r.kind !== u.kind) return false;
-      return !q || [r.itemName, r.ownerName, r.ownerHn, r.userName, r.recordId].join(' ').toLowerCase().indexOf(q) > -1;
+      return !q || normName([r.itemName, r.ownerName, r.ownerHn, r.userName, r.recordId].join(' ')).indexOf(normName(q)) > -1;
     });
     var pg = localPage(rows || [], u.page);
     var th = 'padding:10px 12px;white-space:nowrap', dash = '<span style="color:var(--muted)">-</span>';
@@ -6175,7 +6179,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   }
   function editDepositModal(id) {
     var x = (state.deposits.list || []).filter(function (d) { return d.id === id; })[0];
-    if (x) openModal('deposit', { id: x.id, patientName: x.patientName, name: x.name, unit: x.unit, expiry: x.expiry || '', qty: x.qty });
+    if (x) openModal('deposit', { id: x.id, patientName: x.patientName, name: x.name, unit: x.unit || '', _unit0: x.unit || '', _inStock: !!x.inStock, expiry: x.expiry || '', qty: x.qty });
   }
   function depositModalBody() {
     var d = state.draft;
@@ -6183,15 +6187,18 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       '<div style="font-size:13px;margin:-8px 0 14px;color:var(--text-2)">' + esc(d.patientName) + ' · ' + esc(d.name) + '</div>' +
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' +
         field('วันหมดอายุ', bindInput('expiry', 'date')) +
-        field('จำนวนคงเหลือ' + (d.unit ? ' (' + d.unit + ')' : ''), bindInput('qty', 'number', 'min="0" step="any"' + (isAdmin() ? '' : ' disabled'))) +
+        field('จำนวนคงเหลือ' + (d._unit0 ? ' (' + d._unit0 + ')' : ''), bindInput('qty', 'number', 'min="0" step="any"' + (isAdmin() ? '' : ' disabled'))) +
       '</div>' +
+      // the ยา is no longer in Stock: its หน่วย is kept on the lot and can be set here
+      (d._inStock ? '' : '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' + field('หน่วย (เช่น ขวด)', bindInput('unit')) + '<div></div></div>' +
+        '<div style="font-size:11.5px;color:var(--muted);margin:-6px 0 10px">ยานี้ไม่อยู่ในรายการสต๊อกแล้ว หน่วยจะเก็บไว้กับยาฝากรายการนี้</div>') +
       (isAdmin() ? '<div style="font-size:11.5px;color:var(--muted);margin:-6px 0 6px">แก้จำนวนเมื่อนับยาจริงไม่ตรง หรือใส่ 0 เพื่อตัดรายการที่หมดอายุทิ้ง</div>'
         : '<div style="font-size:11.5px;color:var(--muted);margin:-6px 0 6px">การแก้จำนวนต้องใช้สิทธิ์ผู้ดูแลระบบ</div>') +
       saveBtn();
   }
   function saveDepositModal() {
     var d = state.draft;
-    call('saveDeposit', session.token, { id: d.id, expiry: d.expiry, qty: isAdmin() ? d.qty : undefined }).then(function () {
+    call('saveDeposit', session.token, { id: d.id, expiry: d.expiry, qty: isAdmin() ? d.qty : undefined, unit: d._inStock ? undefined : d.unit }).then(function () {
       toast('success', 'บันทึกแล้ว'); closeModal(); loadDeposits();
       if (state.deposits.panel) openDepositPanel(state.deposits.panel.id); // refresh the open movement panel
     });
@@ -6934,9 +6941,9 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   }
   function orderItemByText(type, text, stock) {
     var all = orderEligibleStock(type, stock), t = String(text || '').trim();
-    var hit = all.filter(function (x) { return (x.label || x.name) === t; })[0];
+    var hit = all.filter(function (x) { return sameName(x.label || x.name, t); })[0];
     if (hit) return hit;
-    var named = all.filter(function (x) { return x.name === t; });
+    var named = all.filter(function (x) { return sameName(x.name, t); });
     return named.length === 1 ? named[0] : null;
   }
   /** After the PO type changed, re-links every line to a stock item of the new type (by its name) or unlinks it. */
@@ -7008,8 +7015,8 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
         '<th style="' + th + '">ชื่อสินค้า</th><th style="' + th + ';text-align:right">จำนวนที่สั่ง</th>' + (o.status === 'pending' ? '' : '<th style="' + th + ';text-align:right">รับจริง</th>') + '<th style="' + th + ';text-align:right">ราคา/หน่วย</th><th style="' + th + ';text-align:right">จำนวนเงิน</th></tr></thead><tbody>' +
         o.lines.map(function (l) {
           return '<tr><td style="padding:9px 10px;font-size:12.5px">' + esc(l.itemName) + '<div style="font-size:11px;color:var(--muted)">' + esc(l.category) + (l.itemId ? (o.status === 'pending' ? ' · เพิ่มเข้าสต๊อกเมื่อตรวจรับ' : ' · เพิ่มเข้าสต๊อกแล้ว') : '') + '</div></td>' +
-            '<td style="font-size:12.5px;text-align:right;white-space:nowrap">' + esc(l.qty) + '</td>' +
-            (o.status === 'pending' ? '' : '<td style="font-size:12.5px;text-align:right;white-space:nowrap;font-weight:600' + (l.qtyReceived != null && l.qtyReceived !== l.qty ? ';color:var(--amber-dark)' : '') + '">' + esc(l.qtyReceived == null ? l.qty : l.qtyReceived) + '</td>') +
+            '<td style="font-size:12.5px;text-align:right;white-space:nowrap">' + esc(l.qty) + (l.unit ? ' ' + esc(l.unit) : '') + '</td>' +
+            (o.status === 'pending' ? '' : '<td style="font-size:12.5px;text-align:right;white-space:nowrap;font-weight:600' + (l.qtyReceived != null && l.qtyReceived !== l.qty ? ';color:var(--amber-dark)' : '') + '">' + esc(l.qtyReceived == null ? l.qty : l.qtyReceived) + (l.unit ? ' ' + esc(l.unit) : '') + '</td>') +
             '<td style="font-size:12.5px;text-align:right;white-space:nowrap">' + money(l.unitPrice) + '</td>' +
             '<td style="font-size:12.5px;text-align:right;white-space:nowrap;font-weight:600">' + money(l.lineTotal || orderLineAmount(l)) + '</td></tr>';
         }).join('') +
@@ -7196,7 +7203,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       return '<div style="display:grid;grid-template-columns:' + cols + ';gap:10px;align-items:start;padding:10px 12px;border-top:1px solid var(--border)">' +
         '<div style="min-width:0"><div style="font-size:13px;font-weight:600">' + esc(l.itemName) + '</div>' +
           '<div style="font-size:11px;color:' + (l.inStock ? 'var(--muted)' : 'var(--amber-dark)') + '">' + esc(l.category || '') + (l.inStock ? ' · เพิ่มเข้า ' + esc(pcheckStockLabel(l)) + (l.unit ? ' (' + esc(l.unit) + ')' : '') : ' · ไม่อยู่ในสต๊อก (ไม่เพิ่มสต๊อก)') + '</div></div>' +
-        '<div style="font-size:13px;text-align:right;padding-top:9px">' + esc(l.qty) + '</div>' +
+        '<div style="font-size:13px;text-align:right;padding-top:9px">' + esc(l.qty) + (l.unit ? ' ' + esc(l.unit) : '') + '</div>' +
         '<div>' + (d.readOnly ? '<div style="font-size:13px;font-weight:700;text-align:right;padding-top:9px">' + esc(got == null ? '-' : got) + '</div>'
           : '<input type="number" min="0" step="any" value="' + esc(got) + '" data-bind="lines.' + i + '.qtyReceived" style="' + inputStyle + ';text-align:right">') +
           '<div id="rcvDiff' + i + '" style="font-size:11px;text-align:right;margin-top:3px">' + receiveDiffHtml(l.qty, got) + '</div></div>' +
@@ -8582,9 +8589,9 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       if (lp.other) { if (linePick[1] === 'msgInItems' || linePick[1] === 'ownMedItems') patchLineLeft(linePick[1], lpIdx); return; } // an อื่นๆ name makes ฝาก possible
       var lpText = String(val).trim();
       var lpItem = linePick[1] === 'oralItems' ? stockItemByPickText('oral', lpText)
-        : linePick[1] === 'shipItems' ? (stockItemsOfType('medicine', lp.loc || 'A').filter(function (x) { return x.name === lpText; })[0] || null)
+        : linePick[1] === 'shipItems' ? (stockItemsOfType('medicine', lp.loc || 'A').filter(function (x) { return sameName(x.name, lpText); })[0] || null)
         // ถือยาเข้า / messenger: any ยา stock, by its plain name (no [Stock])
-        : (stockItemsOfType('medicine').filter(function (x) { return x.name === lpText; })[0] || stockItemByPickText('medicine', lpText));
+        : (stockItemsOfType('medicine').filter(function (x) { return sameName(x.name, lpText); })[0] || stockItemByPickText('medicine', lpText));
       var lpPrev = lp.itemId;
       lp.itemId = lpItem ? lpItem.id : '';
       el.style.borderColor = lp.itemId || !lpText ? '' : 'var(--red-dark)';
@@ -8644,7 +8651,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       var stockLine = getPath(state.draft, stockPick[1] + '.' + stockPick[2]);
       var pickText = String(val).trim();
       var stockItem = stockPick[1] === 'medicineItems' && stockLine && stockLine.loc
-        ? (stockItemsOfType('medicine', stockLine.loc).filter(function (x) { return x.name === pickText || (x.label || x.name) === pickText; })[0] || null)
+        ? (stockItemsOfType('medicine', stockLine.loc).filter(function (x) { return sameName(x.name, pickText) || sameName(x.label || x.name, pickText); })[0] || null)
         : stockItemByPickText(stockPick[1] === 'supplies' ? 'supply' : 'medicine', val);
       if (stockLine) {
         stockLine.itemId = stockItem ? stockItem.id : '';

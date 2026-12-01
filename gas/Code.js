@@ -272,7 +272,8 @@ var CONFIG = {
     // expiry first (see planDeposits_). QtyDeposited is what the lot started
     // with. Rows from before lots existed are one balance per patient + item
     // with blank RecordID/ExpiryDate/QtyDeposited.
-    MedDeposits: ['DepositID', 'Date', 'PatientID', 'PatientName', 'ItemName', 'QtyRemaining', 'CreatedBy', 'ItemID', 'UpdatedAt', 'ExpiryDate', 'RecordID', 'QtyDeposited'],
+    // Unit / BigUnit / PackSize: the ยา's หน่วย when the lot was made (still shown after its stock item is gone)
+    MedDeposits: ['DepositID', 'Date', 'PatientID', 'PatientName', 'ItemName', 'QtyRemaining', 'CreatedBy', 'ItemID', 'UpdatedAt', 'ExpiryDate', 'RecordID', 'QtyDeposited', 'Unit', 'BigUnit', 'PackSize'],
     // MedWithdrawals — เมนู "จัดยา-เบิกยา": one row per medicine line. UnitCost
     // is the item's ราคาทุน snapshotted at save time (Amount = Qty * UnitCost);
     // both are admin-only on the way out. Qty is taken out of Stock.
@@ -282,7 +283,9 @@ var CONFIG = {
     // for older rows); RecordID = the บันทึกการรักษา the line belongs to.
     MedWithdrawals: ['WithdrawID', 'Date', 'PatientID', 'PatientName', 'Phone', 'SalesID', 'SalesName', 'ItemID', 'ItemName', 'Qty', 'UnitCost', 'Amount', 'Note', 'CreatedBy', 'CreatedAt', 'BatchID', 'UnitPrice', 'SaleAmount', 'RecordID', 'PhotoFileIds',
       // เบิกเป็นหน่วยใหญ่: UnitMode 'big', QtyBig boxes of PackSize (Qty / UnitCost / UnitPrice stay per หน่วยย่อย)
-      'UnitMode', 'QtyBig', 'BigUnit', 'PackSize'],
+      'UnitMode', 'QtyBig', 'BigUnit', 'PackSize',
+      // Unit: the ยา's หน่วย when saved (reports still show it after the stock item is gone)
+      'Unit'],
     // Procedures — รายการหัตถการ (จัดการสินค้า/บริการ). Category is a
     // Categories row of Type 'treatment'.
     // PriceMode 'rate': Price = the first Unit (e.g. 1 cc), NextPrice = each Unit after it
@@ -343,7 +346,8 @@ var CONFIG = {
     // Status: 'pending' = รอตรวจรับ (made by admin, stock untouched) | 'received' = ตรวจรับแล้ว (blank on rows from before
     // the check step = received). ReceivedDate/By/At/Note are the staff check; OrderLines.QtyReceived is จำนวนที่รับจริง.
     Orders: ['PoID', 'Date', 'Supplier', 'TotalAmount', 'CreatedBy', 'CreatedAt', 'StockApplied', 'OrderType', 'SalesID', 'SalesName', 'Status', 'ReceivedDate', 'ReceivedBy', 'ReceivedAt', 'ReceiveNote'],
-    OrderLines: ['LineID', 'PoID', 'Category', 'ItemName', 'Qty', 'UnitPrice', 'LineTotal', 'ItemID', 'QtyReceived'],
+    // Unit: the stock item's หน่วย when the line was saved (still shown after the item is gone)
+    OrderLines: ['LineID', 'PoID', 'Category', 'ItemName', 'Qty', 'UnitPrice', 'LineTotal', 'ItemID', 'QtyReceived', 'Unit'],
     Doctors: ['DoctorID', 'Name', 'Status', 'MinAmount', 'CreatedAt', 'CommissionPct'],
     // GroupID (ARICH): the sales person's Sale group (SaleGroups.GroupID),
     // blank = no group.
@@ -383,7 +387,7 @@ var CONFIG = {
     Stock: ['Qty', 'MinQty', 'CostPrice', 'Price1', 'Price3', 'Price5', 'Price10', 'Price20', 'Price50', 'PackSize', 'BigCostPrice', 'BigPrice1', 'BigPrice3', 'BigPrice5', 'BigPrice10', 'BigPrice20', 'BigPrice50'],
     PriceOverrides: ['Price1', 'Price3', 'Price5', 'Price10', 'Price20', 'Price50', 'BigPrice1', 'BigPrice3', 'BigPrice5', 'BigPrice10', 'BigPrice20', 'BigPrice50'],
     StockLog: ['QtyIn', 'QtyRemaining', 'QtyOut'],
-    MedDeposits: ['QtyRemaining', 'QtyDeposited'],
+    MedDeposits: ['QtyRemaining', 'QtyDeposited', 'PackSize'],
     MedWithdrawals: ['Qty', 'UnitCost', 'Amount', 'UnitPrice', 'SaleAmount', 'QtyBig', 'PackSize'],
     Procedures: ['Price', 'NextPrice'],
     DailySummary: ['Amount', 'Count']
@@ -2049,7 +2053,7 @@ function listStock(token, opts) {
     });
     if (filters.q) {
       var q = String(filters.q).trim().toLowerCase();
-      rows = rows.filter(function (r) { return String(r.Name).toLowerCase().indexOf(q) > -1; });
+      rows = rows.filter(function (r) { return nameHas_(r.Name, q); });
     }
     if (filters.category) rows = rows.filter(function (r) { return r.Category === filters.category; });
 
@@ -2258,13 +2262,18 @@ function mapStockOut_(s, latestLog, showCost) {
   return out;
 }
 
+/** A name as people type it: spaces around it dropped, runs of spaces inside made one. */
+function normName_(v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); }
+/** Does name contain query q (both normalised, case-insensitive)? */
+function nameHas_(name, q) { return normName_(name).toLowerCase().indexOf(normName_(q).toLowerCase()) > -1; }
+
 function searchStock(token, q, limit) {
   return safeCall_(function () {
     var session = requireAuth_(token, 'staff');
     q = String(q || '').trim().toLowerCase();
     if (!q) return { ok: true, data: [] };
     var rows = getRows_(getSheet_(CONFIG.SHEETS.STOCK));
-    var matches = rows.filter(function (r) { return String(r.Name).toLowerCase().indexOf(q) > -1; }).slice(0, limit || 8);
+    var matches = rows.filter(function (r) { return nameHas_(r.Name, q); }).slice(0, limit || 8);
     return { ok: true, data: matches.map(function (r) { return mapStockOut_(r, null, session.level === 'admin'); }) };
   });
 }
@@ -2288,6 +2297,8 @@ function stockLogRow_(session, logId, date, item, kind, qtyIn, qtyOut, qtyRemain
 function saveStockItem(token, item) {
   return safeCall_(function () {
     var session = requireAuth_(token, 'admin');
+    // spaces typed around (or doubled inside) a name / หมวด / หน่วย would keep the item from being found by its name
+    ['name', 'category', 'unit', 'bigUnit'].forEach(function (k) { if (item && item[k] != null) item[k] = normName_(item[k]); });
     requireFields_(item, { name: 'ชื่อสินค้า', category: 'หมวดหมู่', unit: 'หน่วยนับ' });
     var isAdmin = session.level === 'admin';
     var prices = Array.isArray(item.prices) ? item.prices : [];
@@ -3555,7 +3566,7 @@ function medicineLines_(record, ctx) {
     if (oldLine && oldLine.unitMode === 'big') oldLine = null; // switched back to หน่วยย่อย: price afresh
     var old = (ctx.oldLines || []).filter(function (l) { return l.itemId === it.itemId && l.unitCost != null && l.unitMode !== 'big'; })[0];
     var o = {
-      itemId: it.itemId, name: String(stockRow.Name || it.name || '').trim(), loc: stockLocOf_(stockRow),
+      itemId: it.itemId, name: String(stockRow.Name || it.name || '').trim(), loc: stockLocOf_(stockRow), unit: String(stockRow.Unit || '').trim(),
       qtyDispensed: requireNumber_(it.qtyDispensed || 0, 'จำนวนซื้อ' + line, { min: 0 }),
       unitCost: old ? Number(old.unitCost) || 0 : Number(stockRow.CostPrice) || 0
     };
@@ -3604,7 +3615,7 @@ function bigMedicineLine_(it, stockRow, ctx, line) {
   var bigUnitPrice = requireNumber_(it.bigUnitPrice || 0, 'ราคาต่อ' + bigUnit + line, { min: 0 });
   var bigCost = numOrNull_(stockRow.BigCostPrice);
   var o = {
-    itemId: it.itemId, name: String(stockRow.Name || it.name || '').trim(), loc: stockLocOf_(stockRow),
+    itemId: it.itemId, name: String(stockRow.Name || it.name || '').trim(), loc: stockLocOf_(stockRow), unit: String(stockRow.Unit || '').trim(),
     unitMode: 'big', bigUnit: bigUnit, packSize: pack, qtyBig: qtyBig, bigUnitPrice: bigUnitPrice,
     qtyDispensed: round2_(qtyBig * pack),
     unitCost: oldBig && oldBig.unitCost != null ? Number(oldBig.unitCost) || 0 : (bigCost != null ? bigCost / pack : Number(stockRow.CostPrice) || 0)
@@ -3809,7 +3820,7 @@ function shipLines_(record, ctx) {
       sale = pick ? pick.price : null;
     }
     var o = {
-      lineId: old ? old.lineId : ctx.rid + '-S' + (++seq), itemId: st.ItemID, name: String(st.Name || '').trim(), loc: stockLocOf_(st), qty: qty,
+      lineId: old ? old.lineId : ctx.rid + '-S' + (++seq), itemId: st.ItemID, name: String(st.Name || '').trim(), loc: stockLocOf_(st), unit: String(st.Unit || '').trim(), qty: qty,
       qtyIn: qty, qtyUsed: qu, keep: keep, qtyDeposit: qtyDeposit, expiry: expiry,
       unitCost: same && old.unitCost != null ? Number(old.unitCost) || 0 : cost,
       salePrice: same && old.salePrice != null ? old.salePrice : sale,
@@ -3870,7 +3881,7 @@ function oralLines_(record, ctx) {
       var st = ctx.stockById[it.itemId];
       if (!st || stockTypeOf_(st) !== 'oral') throw ValidationError_('กรุณาเลือกยาทานจากรายการ หรือเลือก อื่นๆ แล้วพิมพ์ชื่อยา' + line);
       var old = (ctx.oldLines || []).filter(function (l) { return l.itemId === st.ItemID && l.unitCost != null; })[0];
-      o.itemId = st.ItemID; o.name = String(st.Name || '').trim();
+      o.itemId = st.ItemID; o.name = String(st.Name || '').trim(); o.unit = String(st.Unit || '').trim();
       o.unitCost = old ? Number(old.unitCost) || 0 : Number(st.CostPrice) || 0;
     } else if (!o.name) {
       throw ValidationError_('กรุณาระบุชื่อยา' + line);
@@ -3998,11 +4009,15 @@ function planDeposits_(session, ctx, oldSide, newSide) {
   if (ctx.adoptTyped) lots.forEach(function (l) {
     if (!l.PatientID && l.RecordID === ctx.rid) { l.PatientID = ctx.patientId; l.PatientName = ctx.patientName || ''; changed[l.DepositID] = l; }
   });
-  var itemNames = null;
+  var stockRows = null;
+  var stockRow = function (itemId) {
+    if (!stockRows) { stockRows = {}; getRows_(getSheet_(CONFIG.SHEETS.STOCK)).forEach(function (s) { stockRows[s.ItemID] = s; }); }
+    return stockRows[itemId] || null;
+  };
   var itemName = function (itemId) {
     if (isOtherDepositId_(itemId)) return String(itemId).slice(OTHER_DEPOSIT_PREFIX_.length); // อื่นๆ (not in Stock)
-    if (!itemNames) { itemNames = {}; getRows_(getSheet_(CONFIG.SHEETS.STOCK)).forEach(function (s) { itemNames[s.ItemID] = s.Name; }); }
-    return itemNames[itemId] || '';
+    var st = stockRow(itemId);
+    return st ? st.Name : '';
   };
   var patientName = function (pid) {
     if (pid === ctx.patientId) return ctx.patientName || '';
@@ -4014,7 +4029,7 @@ function planDeposits_(session, ctx, oldSide, newSide) {
     var l = {
       DepositID: 'DP' + nextSeq_('DEPOSIT', 5), Date: ctx.date || todayStr_(), PatientID: pid, PatientName: patientName(pid),
       ItemName: itemName(itemId), QtyRemaining: 0, CreatedBy: session.username, ItemID: itemId, UpdatedAt: nowStr_(),
-      ExpiryDate: expiry || '', RecordID: recordId || '', QtyDeposited: 0
+      ExpiryDate: expiry || '', RecordID: recordId || '', QtyDeposited: 0, Unit: '', BigUnit: '', PackSize: ''
     };
     lots.push(l); byId[l.DepositID] = l; added.push(l);
     return l;
@@ -4083,6 +4098,8 @@ function planDeposits_(session, ctx, oldSide, newSide) {
       Object.keys(changed).forEach(function (id) {
         var l = changed[id];
         l.CreatedBy = session.username; l.UpdatedAt = nowStr_();
+        var st = !l.Unit ? stockRow(l.ItemID) : null;
+        if (st) Object.assign(l, depositUnitSnap_(st)); // remember the หน่วย while the stock item exists
         if (added.indexOf(l) > -1) appendRow_(sheet, CONFIG.HEADERS.MedDeposits, l);
         else updateRowByIndex_(sheet, CONFIG.HEADERS.MedDeposits, l._row, l);
       });
@@ -4096,6 +4113,18 @@ function mapDepositOut_(r) {
     qtyDeposited: numOrNull_(r.QtyDeposited), date: dateStr_(r.Date), expiry: dateStr_(r.ExpiryDate),
     expired: depositExpired_(r), recordId: r.RecordID || '', createdBy: r.CreatedBy
   };
+}
+
+/** A stock item's หน่วย as saved on a ยาฝาก lot: {Unit, BigUnit, PackSize}. */
+function depositUnitSnap_(st) {
+  var pack = packSizeOf_(st);
+  return { Unit: String(st.Unit || '').trim(), BigUnit: pack ? String(st.BigUnit || '').trim() : '', PackSize: pack || '' };
+}
+
+/** A lot's หน่วย for display: the stock item's (when it still exists), else the one saved on the lot. inStock: which. */
+function depositUnitOut_(lot, st) {
+  var u = st ? depositUnitSnap_(st) : { Unit: lot.Unit || '', BigUnit: lot.BigUnit || '', PackSize: Number(lot.PackSize) || '' };
+  return { unit: u.Unit, bigUnit: u.PackSize ? u.BigUnit : '', packSize: u.PackSize || null, inStock: !!st };
 }
 
 /** ยาฝาก lots the patient still has (balance > 0) — record modal and patient panel. */
@@ -4119,10 +4148,10 @@ function listDeposits(token) {
     getRows_(getSheet_(CONFIG.SHEETS.PATIENTS)).forEach(function (p) { hnById[p.ID] = p.HN || ''; });
     // a lot whose item is gone (deleted, or its stock closed with ลบทั้งหมด) shows under the first open stock
     var fallbackLoc = openStockLocs_()[0] || 'A';
-    getRows_(getSheet_(CONFIG.SHEETS.STOCK)).forEach(function (s) { unitById[s.ItemID] = s.Unit || ''; locById[s.ItemID] = stockLocOf_(s) || fallbackLoc; });
+    getRows_(getSheet_(CONFIG.SHEETS.STOCK)).forEach(function (s) { unitById[s.ItemID] = s; locById[s.ItemID] = stockLocOf_(s) || fallbackLoc; });
     var rows = getRows_(getSheet_(CONFIG.SHEETS.MED_DEPOSITS)).filter(function (r) { return (Number(r.QtyRemaining) || 0) > 0; });
     var out = rows.map(function (r) {
-      return Object.assign(mapDepositOut_(r), { patientId: r.PatientID, patientName: r.PatientName, hn: hnById[r.PatientID] || '', unit: unitById[r.ItemID] || '', loc: locById[r.ItemID] || fallbackLoc });
+      return Object.assign(mapDepositOut_(r), { patientId: r.PatientID, patientName: r.PatientName, hn: hnById[r.PatientID] || '', loc: locById[r.ItemID] || fallbackLoc }, depositUnitOut_(r, unitById[r.ItemID]));
     });
     out.sort(function (a, b) { return (a.expiry || '9999').localeCompare(b.expiry || '9999') || a.patientName.localeCompare(b.patientName, 'th'); });
     return { ok: true, data: out };
@@ -4213,7 +4242,7 @@ function getDepositUsageReport(token, opts) {
       var lot = lotById[id];
       all[id].moves.forEach(function (m, i) {
         if (m.date < from || m.date > to) return;
-        rows.push({ date: m.date, seq: i, kind: m.kind, itemId: lot.ItemID || '', itemName: lot.ItemName || '', unit: unitById[lot.ItemID] || '',
+        rows.push({ date: m.date, seq: i, kind: m.kind, itemId: lot.ItemID || '', itemName: lot.ItemName || '', unit: unitById[lot.ItemID] || lot.Unit || '',
           ownerId: lot.PatientID || '', ownerName: lot.PatientName || '', ownerHn: hnById[lot.PatientID] || '',
           userName: m.kind === 'use' ? m.userName : '', delta: m.delta, balance: m.balance, recordId: m.recordId || '', depositId: id });
       });
@@ -4242,6 +4271,10 @@ function saveDeposit(token, payload) {
       if (!row) throw ValidationError_('ไม่พบรายการยาฝาก');
       var upd = { ExpiryDate: payload.expiry || '', UpdatedAt: nowStr_(), CreatedBy: session.username };
       var oldQty = Number(row.QtyRemaining) || 0, detail = 'expiry ' + (payload.expiry || '-');
+      if (payload.unit !== undefined && String(payload.unit).trim() !== String(row.Unit || '')) {
+        upd.Unit = String(payload.unit).trim().slice(0, 30);
+        detail += ' · unit ' + (upd.Unit || '-');
+      }
       if (payload.qty !== undefined && payload.qty !== '' && Number(payload.qty) !== oldQty) {
         if (session.level !== 'admin') throw ValidationError_('การแก้ไขจำนวนยาฝากต้องใช้สิทธิ์ผู้ดูแลระบบ');
         upd.QtyRemaining = requireNumber_(payload.qty, 'จำนวนคงเหลือ', { min: 0 });
@@ -4890,7 +4923,8 @@ function mapWithdrawalOut_(w, showCost, stockById) {
   var out = {
     id: w.WithdrawID, date: dateStr_(w.Date), patientId: w.PatientID, patientName: w.PatientName, phone: w.Phone,
     salesId: w.SalesID, salesName: w.SalesName, itemId: w.ItemID, itemName: w.ItemName, qty: Number(w.Qty) || 0,
-    recordId: w.RecordID || '', note: w.Note || '', createdBy: w.CreatedBy, photoIds: parseIdList_(w.PhotoFileIds)
+    recordId: w.RecordID || '', note: w.Note || '', createdBy: w.CreatedBy, photoIds: parseIdList_(w.PhotoFileIds),
+    unit: String(w.Unit || ((stockById || {})[w.ItemID] || {}).Unit || '').trim()
   };
   if (w.UnitMode === 'big') { out.unitMode = 'big'; out.qtyBig = Number(w.QtyBig) || 0; out.bigUnit = w.BigUnit || ''; out.packSize = Number(w.PackSize) || 0; }
   if (showCost) { out.unitCost = Number(w.UnitCost) || 0; out.amount = Number(w.Amount) || 0; }
@@ -5165,7 +5199,8 @@ function saveMedWithdrawal(token, payload) {
           Qty: qty, UnitCost: cost, Amount: round2_(qty * cost), UnitPrice: price == null ? '' : price, SaleAmount: price == null ? '' : round2_(qty * price),
           Note: payload.note || '', CreatedBy: session.username, CreatedAt: nowStr_(),
           RecordID: '', PhotoFileIds: JSON.stringify(cleanPhotoIds_(payload.photoFileIds)),
-          UnitMode: big.UnitMode || '', QtyBig: big.QtyBig || '', BigUnit: big.BigUnit || '', PackSize: big.PackSize || ''
+          UnitMode: big.UnitMode || '', QtyBig: big.QtyBig || '', BigUnit: big.BigUnit || '', PackSize: big.PackSize || '',
+          Unit: String(item.Unit || '').trim()
         };
       });
       var batchId = 'WB' + nextSeq_('WITHDRAW_BATCH', 5); // groups this save's lines
@@ -5292,18 +5327,20 @@ function reportOpts_(opts) {
 }
 
 /** The receipt's lines for one Records row, as short "name ×qty · amount" texts (same groups Receipt.html prints). */
-function receiptLines_(r) {
+function receiptLines_(r, unitOf) {
   var out = [];
+  // the line's หน่วย (saved on it; older lines: the stock item's now)
+  var u = function (l) { var x = l.unit || (unitOf && l.itemId ? unitOf(l.itemId) : ''); return x ? ' ' + x : ''; };
   var procs = parseLineItems_(r.ProcedureJSON);
   if (procs.length) procs.forEach(function (p) { out.push({ name: procedureLineName_(p) + (p.detail ? ' (' + p.detail + ')' : ''), amount: Number(p.amount) || 0 }); });
   else if (Number(r.Amount)) out.push({ name: r.Detail ? 'หัตถการ (' + r.Detail + ')' : 'หัตถการ', amount: Number(r.Amount) || 0 });
   parseLineItems_(r.PromoJSON).forEach(function (p) { out.push({ name: 'โปร ' + p.name, amount: Number(p.amount) || 0 }); });
-  parseLineItems_(r.MedicineJSON).forEach(function (m) { if (Number(m.amount) > 0) out.push({ name: (m.name || 'ยา') + (m.unitMode === 'big' ? ' ×' + m.qtyBig + ' ' + (m.bigUnit || '') : (m.qtyDispensed ? ' ×' + m.qtyDispensed : '')), amount: Number(m.amount) || 0 }); });
+  parseLineItems_(r.MedicineJSON).forEach(function (m) { if (Number(m.amount) > 0) out.push({ name: (m.name || 'ยา') + (m.unitMode === 'big' ? ' ×' + m.qtyBig + ' ' + (m.bigUnit || '') : (m.qtyDispensed ? ' ×' + m.qtyDispensed + u(m) : '')), amount: Number(m.amount) || 0 }); });
   canulaItemsOf_(r).forEach(function (c) { if (Number(c.amount)) out.push({ name: 'Canula (เข็มทู่)' + (Number(c.qty) !== 1 ? ' ×' + c.qty : '') + (c.name ? ' · ' + c.name : ''), amount: Number(c.amount) || 0 }); });
   var others = parseLineItems_(r.OtherItemsJSON);
   if (others.length) others.forEach(function (o) { out.push({ name: o.label || 'อื่นๆ', amount: Number(o.amount) || 0 }); });
   else if (Number(r.OtherAmount)) out.push({ name: 'รายการอื่นๆ', amount: Number(r.OtherAmount) || 0 });
-  parseLineItems_(r.OralJSON).forEach(function (o) { out.push({ name: 'ยาทาน ' + (o.name || '') + ' ×' + (Number(o.qty) || 0), amount: Number(o.amount) || 0 }); });
+  parseLineItems_(r.OralJSON).forEach(function (o) { out.push({ name: 'ยาทาน ' + (o.name || '') + ' ×' + (Number(o.qty) || 0) + u(o), amount: Number(o.amount) || 0 }); });
   return out;
 }
 
@@ -5314,9 +5351,14 @@ function getDailyReport(token, opts) {
     var keep = reportOpts_(opts);
     var rows = getRows_(getSheet_(CONFIG.SHEETS.RECORDS)).filter(function (r) { return r.Status !== 'cancelled' && keep(dateStr_(r.Date), r.SalesID); });
     rows.sort(function (a, b) { return dateStr_(a.Date).localeCompare(dateStr_(b.Date)) || String(a.CreatedAt).localeCompare(String(b.CreatedAt)); });
+    var unitById = null;
+    var unitOf = function (id) {
+      if (!unitById) { unitById = {}; getRows_(getSheet_(CONFIG.SHEETS.STOCK)).forEach(function (s) { unitById[s.ItemID] = String(s.Unit || '').trim(); }); }
+      return unitById[id] || '';
+    };
     var out = rows.map(function (r) {
       var m = mapRecordOut_(r);
-      return { id: r.RID, date: m.date, patientName: r.PatientName, phone: r.Phone, salesName: r.SalesName || '', receiptNo: r.ReceiptNo || '', status: m.status, lines: receiptLines_(r), amount: m.totalCollected };
+      return { id: r.RID, date: m.date, patientName: r.PatientName, phone: r.Phone, salesName: r.SalesName || '', receiptNo: r.ReceiptNo || '', status: m.status, lines: receiptLines_(r, unitOf), amount: m.totalCollected };
     });
     return { ok: true, data: { rows: out, totalAmount: round2_(out.reduce(function (s, x) { return s + x.amount; }, 0)) } };
   });
@@ -5346,7 +5388,7 @@ function salesReportRows_(keep, src) {
     // ราคาขาย = the เซลล์'s price; ส่วนต่างสุทธิ = ราคาขาย − ราคาทุน. A ซื้อยาเพิ่ม the clinic charged the customer for
     // (customerPrice) also has ส่วนต่างคืนเซลล์ = ราคาลูกค้าจ่าย − ราคาขาย, which goes back to the เซลล์.
     var push = function (o) {
-      o.unit = (stockById[o.itemId] || {}).Unit || '';
+      o.unit = o.unit || (stockById[o.itemId] || {}).Unit || ''; // saved on the line, else the stock item's now
       o.costAmount = round2_(o.qty * o.unitCost);
       o.saleAmount = round2_(o.qty * o.unitPrice);
       o.margin = round2_(o.saleAmount - o.costAmount);
@@ -5363,7 +5405,7 @@ function salesReportRows_(keep, src) {
         date: d, sortKey: String(w.CreatedAt), patientName: w.PatientName, salesId: w.SalesID, salesName: w.SalesName || '', itemId: w.ItemID, itemName: w.ItemName,
         qty: Number(w.Qty) || 0, unitCost: Number(w.UnitCost) || 0,
         unitPrice: w.UnitPrice !== '' && w.UnitPrice != null ? Number(w.UnitPrice) || 0 : priceNow(w.ItemID, w.SalesID, Number(w.Qty) || 0),
-        remark: '', clinicCharged: false, bigNote: w.UnitMode === 'big' ? (Number(w.QtyBig) || 0) + ' ' + (w.BigUnit || 'หน่วยใหญ่') : ''
+        unit: w.Unit || '', remark: '', clinicCharged: false, bigNote: w.UnitMode === 'big' ? (Number(w.QtyBig) || 0) + ' ' + (w.BigUnit || 'หน่วยใหญ่') : ''
       });
     });
     ((src && src.records) || getRows_(getSheet_(CONFIG.SHEETS.RECORDS))).forEach(function (r) {
@@ -5377,7 +5419,7 @@ function salesReportRows_(keep, src) {
           qty: Number(l.qtyDispensed) || 0, unitCost: l.unitCost != null ? Number(l.unitCost) || 0 : Number(s.CostPrice) || 0,
           // ราคาขาย of the เซลล์ (kept on the line; older lines: their price now, or what was charged when none)
           unitPrice: l.salePrice != null && l.salePrice !== '' ? Number(l.salePrice) || 0 : (priceNow(l.itemId, r.SalesID, Number(l.qtyDispensed) || 0) || Number(l.unitPrice) || 0),
-          customerPrice: Number(l.unitPrice) || 0,
+          customerPrice: Number(l.unitPrice) || 0, unit: l.unit || '',
           // คลินิกเก็บเงินลูกค้าเอง (ยอดรับชำระของ OPD) — not part of what the clinic collects from the เซลล์.
           remark: 'ซื้อยาเพิ่ม · คลินิกเก็บเงิน (OPD ' + r.RID + ')', clinicCharged: true, recordId: r.RID, note: l.note || '',
           bigNote: l.unitMode === 'big' ? l.qtyBig + ' ' + (l.bigUnit || 'หน่วยใหญ่') : ''
@@ -5449,7 +5491,7 @@ function getShipReport(token, opts) {
         var qty = Number(l.qty) || 0, cost = Number(l.unitCost) || 0, sale = l.salePrice == null || l.salePrice === '' ? null : Number(l.salePrice) || 0;
         rows.push({
           rid: r.RID, lineId: l.lineId || '', date: d, sortKey: String(r.CreatedAt), patientName: r.PatientName, salesId: r.SalesID || '', salesName: r.SalesName || '',
-          itemName: l.name, loc: l.loc || '', unit: unitById[l.itemId] || '', qty: qty,
+          itemName: l.name, loc: l.loc || '', unit: l.unit || unitById[l.itemId] || '', qty: qty,
           bigNote: l.unitMode === 'big' ? (Number(l.qtyBig) || 0) + ' ' + (l.bigUnit || 'หน่วยใหญ่') : '',
           unitCost: cost, costAmount: round2_(qty * cost), salePrice: sale, saleAmount: sale == null ? null : round2_(qty * sale),
           status: status, billedAt: l.billedAt || '', billedBy: l.billedBy || ''
@@ -5627,14 +5669,20 @@ function deleteExpense(token, id) {
 function orderStatusOf_(o) { return o.Status === 'pending' ? 'pending' : 'received'; }
 function lineQtyReceived_(l) { var v = l.QtyReceived != null ? l.QtyReceived : l.qtyReceived; return v === '' || v == null ? null : Number(v) || 0; }
 
-function mapOrderOut_(o, lines) {
+/** An OrderLines row's หน่วย: saved on the line, else the stock item's now. */
+function orderLineUnit_(l, stockById) {
+  var st = stockById && l.ItemID ? stockById[l.ItemID] : null;
+  return String(l.Unit || (st ? st.Unit : '') || '').trim();
+}
+
+function mapOrderOut_(o, lines, stockById) {
   return {
     id: o.PoID, date: dateStr_(o.Date), supplier: o.Supplier, totalAmount: Number(o.TotalAmount) || 0,
     type: orderTypeOf_(o), salesId: o.SalesID || '', salesName: o.SalesName || '',
     createdBy: o.CreatedBy, row: o._row,
     status: orderStatusOf_(o), receivedDate: o.ReceivedDate ? dateStr_(o.ReceivedDate) : '', receivedBy: o.ReceivedBy || '', receiveNote: o.ReceiveNote || '',
     lines: (lines || []).map(function (l) {
-      return { id: l.LineID, category: l.Category, itemName: l.ItemName, qty: Number(l.Qty) || 0, unitPrice: Number(l.UnitPrice) || 0, lineTotal: Number(l.LineTotal) || 0, itemId: l.ItemID || '', qtyReceived: lineQtyReceived_(l) };
+      return { id: l.LineID, category: l.Category, itemName: l.ItemName, qty: Number(l.Qty) || 0, unitPrice: Number(l.UnitPrice) || 0, lineTotal: Number(l.LineTotal) || 0, itemId: l.ItemID || '', qtyReceived: lineQtyReceived_(l), unit: orderLineUnit_(l, stockById) };
     }),
     stockApplied: isTrue_(o.StockApplied)
   };
@@ -5687,7 +5735,7 @@ function listOrders(token, opts) {
     if (filters.q) {
       var q = String(filters.q).trim().toLowerCase();
       var itemPoIds = {};
-      lineRows.forEach(function (l) { if (String(l.ItemName).toLowerCase().indexOf(q) > -1) itemPoIds[l.PoID] = true; });
+      lineRows.forEach(function (l) { if (nameHas_(l.ItemName, q)) itemPoIds[l.PoID] = true; });
       // Matches either the supplier name OR any line item's name within that PO.
       rows = rows.filter(function (r) { return String(r.Supplier).toLowerCase().indexOf(q) > -1 || String(r.SalesName || '').toLowerCase().indexOf(q) > -1 || !!itemPoIds[r.PoID]; });
     }
@@ -5709,7 +5757,9 @@ function getOrder(token, id) {
     var order = orderRows.filter(function (o) { return o.PoID === id; })[0];
     if (!order) throw ValidationError_('ไม่พบใบสั่งซื้อ');
     var lines = getRows_(getSheet_(CONFIG.SHEETS.ORDER_LINES)).filter(function (l) { return l.PoID === id; });
-    return { ok: true, data: mapOrderOut_(order, lines) };
+    var stockById = {};
+    if (lines.some(function (l) { return l.ItemID && !l.Unit; })) getRows_(getSheet_(CONFIG.SHEETS.STOCK)).forEach(function (s) { stockById[s.ItemID] = s; });
+    return { ok: true, data: mapOrderOut_(order, lines, stockById) };
   });
 }
 
@@ -5741,6 +5791,7 @@ function saveOrder(token, order) {
       getRows_(getSheet_(CONFIG.SHEETS.STOCK)).forEach(function (s) { if (stockTypeOf_(s) === 'medicine') medIds[s.ItemID] = true; });
       lines.forEach(function (l, i) { if (!l.itemId || !medIds[l.itemId]) throw ValidationError_('ใบสั่งซื้อยาจากเซลล์ต้องเลือกยาจากสต๊อกยา (บรรทัดที่ ' + (i + 1) + ')'); });
     }
+    lines.forEach(function (l) { l.itemName = String(l.itemName || '').trim(); l.category = String(l.category || '').trim(); });
     lines.forEach(function (l, i) {
       requireFields_(l, { category: 'หมวดหมู่ (บรรทัดที่ ' + (i + 1) + ')', itemName: 'ชื่อสินค้า (บรรทัดที่ ' + (i + 1) + ')' });
       requireNumber_(l.qty, 'จำนวน (บรรทัดที่ ' + (i + 1) + ')', { min: 0.0001 });
@@ -5789,7 +5840,7 @@ function saveOrder(token, order) {
         appendRow_(lineSheet, CONFIG.HEADERS.OrderLines, {
           LineID: poId + '-' + (i + 1), PoID: poId, Category: l.category, ItemName: l.itemName,
           Qty: Number(l.qty), UnitPrice: Number(l.unitPrice), LineTotal: Number(l.qty) * Number(l.unitPrice),
-          ItemID: l.itemId || '', QtyReceived: ''
+          ItemID: l.itemId || '', QtyReceived: '', Unit: l.itemId && stockRowsById[l.itemId] ? String(stockRowsById[l.itemId].Unit || '').trim() : ''
         });
       });
       writeAudit_(session, isNew ? 'CREATE' : 'UPDATE', 'Order', poId, obj.Supplier + ' ' + totalAmount);
@@ -5812,7 +5863,7 @@ function mapOrderCheckOut_(o, lines, stockById) {
     lines: (lines || []).map(function (l) {
       var st = stockById && l.ItemID ? stockById[l.ItemID] : null;
       return { id: l.LineID, category: l.Category, itemName: l.ItemName, qty: Number(l.Qty) || 0, qtyReceived: lineQtyReceived_(l),
-        itemId: l.ItemID || '', unit: st ? st.Unit || '' : '', inStock: !!st, stock: st ? stockKeyOf_(st) : '' };
+        itemId: l.ItemID || '', unit: orderLineUnit_(l, stockById), inStock: !!st, stock: st ? stockKeyOf_(st) : '' };
     })
   };
 }
@@ -5830,7 +5881,7 @@ function listPurchaseChecks(token, opts) {
     var q = String(opts.q || '').trim().toLowerCase();
     if (q) rows = rows.filter(function (o) {
       return String(o.Supplier).toLowerCase().indexOf(q) > -1 || String(o.PoID).toLowerCase().indexOf(q) > -1 ||
-        (byPo[o.PoID] || []).some(function (l) { return String(l.ItemName).toLowerCase().indexOf(q) > -1; });
+        (byPo[o.PoID] || []).some(function (l) { return nameHas_(l.ItemName, q); });
     });
     rows.sort(function (a, b) {
       return status === 'pending'
