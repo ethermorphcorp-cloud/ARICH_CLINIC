@@ -1320,11 +1320,11 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var stat = function (label, n, tone) { return '<div class="card m-stat ' + (tone || '') + '"><div class="lb">' + label + '</div><div class="vl">' + (sum ? esc(n) : '–') + '</div></div>'; };
     var list = !L ? mLoading() : (!L.items.length ? '<div class="card m-empty">ไม่พบรายการ</div>' : '<div class="m-list">' + L.items.map(function (s) {
       var qty = s.latestQtyRemaining != null ? s.latestQtyRemaining : s.qty;
-      var low = s.minQty != null ? qty <= s.minQty : qty <= 10;
+      var low = stockLowAt(s) != null ? qty <= stockLowAt(s) : qty <= 10;
       var badge = qty <= 0 ? '<span class="tag-badge" style="background:var(--red-soft);color:var(--red-dark)">' + (qty < 0 ? 'ติดลบ' : 'หมด') + '</span>' : (low ? '<span class="tag-badge" style="background:var(--amber-soft);color:var(--amber-dark)">ใกล้หมด</span>' : '');
       return '<div class="card m-item">' +
         '<span class="m-main"><b>' + esc(s.name) + '</b>' +
-          '<span class="m-sub">' + esc(s.category || '-') + (s.minQty != null ? ' · ขั้นต่ำ ' + esc(s.minQty) : '') + (s.latestDate ? ' · อัพเดต ' + esc(s.latestDate) : '') + '</span>' +
+          '<span class="m-sub">' + esc(s.category || '-') + (stockLowAt(s) != null ? ' · ขั้นต่ำ ' + esc(stockLowAt(s)) : '') + (s.latestDate ? ' · อัพเดต ' + esc(s.latestDate) : '') + '</span>' +
           (badge ? '<span class="m-tags">' + badge + '</span>' : '') + '</span>' +
         '<span class="m-qty"><b style="color:' + (qty <= 0 ? 'var(--red-dark)' : low ? 'var(--amber-dark)' : 'var(--text)') + '">' + esc(Number(qty).toLocaleString('en-US')) + '</b><small>' + esc(s.unit || '') + (isMed ? ' พร้อมใช้' : '') + '</small>' +
           '</span></div>';
@@ -4935,10 +4935,12 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var prices = (showCost ? '<td>' + stockMoneyCell(s.costPrice) + '</td>' : '') + '<td>' + stockMoneyCell((s.prices || [])[0]) + '</td>';
     return cells[0] + cells[1].replace('<td style="text-align:right;white-space:nowrap">', prices + '<td style="text-align:right;white-space:nowrap">');
   }
+  /** The ใกล้หมด line in หน่วยย่อย (server lowAt: the larger of จำนวนขั้นต่ำ and ขั้นต่ำหน่วยใหญ่ × จำนวนชิ้น). */
+  function stockLowAt(s) { return s.lowAt !== undefined ? s.lowAt : s.minQty; }
   function stockItemRowHtml(s, isMed, showCost) {
     var qty = s.latestQtyRemaining != null ? s.latestQtyRemaining : s.qty;
-    // ใกล้หมด uses the item's own จำนวนสต๊อกขั้นต่ำ when set, else the old fixed threshold of 10.
-    var low = s.minQty != null ? qty <= s.minQty : qty <= 10;
+    // ใกล้หมด uses the item's own จำนวนสต๊อกขั้นต่ำ when set (ยา with หน่วยใหญ่: the larger of the two), else the old fixed threshold of 10.
+    var low = stockLowAt(s) != null ? qty <= stockLowAt(s) : qty <= 10;
     var qtyBadge = qty < 0 ? ' <span class="tag-badge" style="background:var(--red-soft);color:var(--red-dark)">ติดลบ</span>' : qty === 0 ? ' <span class="tag-badge" style="background:var(--red-soft);color:var(--red-dark)">หมด</span>' : (low ? ' <span class="tag-badge" style="background:var(--amber-soft);color:var(--amber-dark)">ใกล้หมด</span>' : '');
     var dateNote = s.latestDate ? '<div style="font-size:11px;color:var(--muted)">อัพเดตล่าสุด ' + esc(s.latestDate) + '</div>' : '<div style="font-size:11px;color:var(--muted)">ยังไม่มีประวัติ</div>';
     // One "จัดการ" button per row opening the shared portal dropdown (see openStockActions).
@@ -4949,7 +4951,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     return '<tr data-action="stock-history" data-arg="' + esc(s.id) + '" title="คลิกเพื่อดูประวัติการเคลื่อนไหว" style="cursor:pointer' + (open ? ';background:var(--hover-bg)' : '') + '">' +
       '<td style="padding:10px 12px">' + esc(s.name) + '</td>' +
       '<td>' + esc(s.category) + '</td>' +
-      '<td' + (isMed ? ' style="white-space:nowrap"' : '') + '>' + (isMed ? stockQtyCell(s, s.minQty, true) : stockNumCell(s.minQty)) + '</td>' +
+      '<td' + (isMed ? ' style="white-space:nowrap"' : '') + '>' + (isMed ? stockQtyCell(s, stockLowAt(s), true) : stockNumCell(s.minQty)) + '</td>' +
       '<td style="white-space:nowrap">' + (isMed ? stockQtyCell(s, qty, true) : esc(qty) + ' ' + esc(s.unit)) + qtyBadge + dateNote + '</td>' +
       (isMed ? '<td style="white-space:nowrap">' + stockPackCell(s) + '</td>' + (showCost ? '<td style="white-space:nowrap">' + stockBigSmallCell(s, s.bigCostPrice, s.costPrice) + '</td>' : '') + (s.prices || []).map(function (p, i) {
         // ตัวเลขสีจาง = the ราคา of a lower level (the selected group/agent has no table of its own for this ยา); แดง = ต่ำกว่าทุน
@@ -5321,7 +5323,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   /* ---- เพิ่ม/แก้ไข รายการ ---- */
   function newStockModal() {
     var blanks = function () { return STOCK_PRICE_TIERS.map(function () { return ''; }); };
-    openModal('stock', { type: state.stock.type, loc: state.stock.loc, name: '', category: (state.master.stockCategories[0] || {}).name || '', unit: '', minQty: '', qty: 0, costPrice: '', prices: blanks(), bigUnit: '', packSize: '', bigCostPrice: '', bigPrices: blanks(), _autoBig: {}, _hadBig: false, _units: 'two', priceTarget: null });
+    openModal('stock', { type: state.stock.type, loc: state.stock.loc, name: '', category: (state.master.stockCategories[0] || {}).name || '', unit: '', minQty: '', qty: '', costPrice: '', prices: blanks(), bigUnit: '', packSize: '', bigCostPrice: '', bigPrices: blanks(), bigMinQty: '', qtyBig: '', _autoBig: {}, _hadBig: false, _units: 'two', priceTarget: null });
   }
   function editStockModal(id) {
     var s = stockItemById(id);
@@ -5348,7 +5350,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       loc: s.loc || 'A',
       minQty: blank(s.minQty), costPrice: blank(s.costPrice),
       prices: STOCK_PRICE_TIERS.map(function (t, i) { return blank(std[i]); }),
-      bigUnit: s.bigUnit || '', packSize: blank(s.packSize), bigCostPrice: blank(s.bigCostPrice),
+      bigUnit: s.bigUnit || '', packSize: blank(s.packSize), bigCostPrice: blank(s.bigCostPrice), bigMinQty: blank(s.bigMinQty),
       bigPrices: STOCK_PRICE_TIERS.map(function (t, i) { return blank(stdBig[i]); }), _autoBig: {}, _hadBig: hasBigUnit(s), _units: hasBigUnit(s) ? 'two' : 'one',
       priceTarget: target
     }));
@@ -5365,66 +5367,89 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var typeOpts = STOCK_TABS.map(function (t) { return { value: t.id, label: stockTypeLabel(t.id) }; });
     var typeLabel = stockTypeLabel(d.type);
     var optNum = function (path) { return bindInput(path, 'number', 'min="0" step="any" data-blank-ok'); };
-    var oneUnit = d.type === 'medicine' && d._units === 'one'; // หน่วยเดียว: no หน่วยใหญ่ fields / prices
-    var unitName = d.unit || (oneUnit ? 'หน่วย' : 'หน่วยย่อย'), bigName = d.bigUnit || 'หน่วยใหญ่';
-    var priceGrid = function (base, uname) {
-      return '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0 12px">' +
-        STOCK_PRICE_TIERS.map(function (t, i) { return field('จำนวน ' + t + ' ' + (uname || 'ชิ้น'), optNum(base + '.' + i)); }).join('') + '</div>';
-    };
-    // ราคาหน่วยย่อย and ราคาหน่วยใหญ่ side by side in two boxes; a blank หน่วยใหญ่ box fills with หน่วยย่อย × จำนวนชิ้น (still editable).
-    var unitBox = function (title, sub, inner) {
-      return '<div style="border:1px solid var(--border);border-radius:var(--r-sm);padding:10px 12px 2px;margin-bottom:10px">' +
-        '<div style="font-weight:700;font-size:12.5px;margin-bottom:6px">' + esc(title) + ' <span style="font-weight:400;color:var(--muted)">' + esc(sub) + '</span></div>' + inner + '</div>';
-    };
-    var bigHint = hasBigUnit(d) ? '' : '<div style="font-size:11.5px;color:var(--muted);margin:-2px 0 8px">ใส่ชื่อหน่วยใหญ่และจำนวนชิ้นต่อหน่วยใหญ่ด้านบนก่อน</div>';
-    var tgt = d.priceTarget, priceFields = '';
-    if (d.type === 'medicine' && tgt) {
-      // Editing the table of the Sale group / Sale agent chosen on the list (its prices only; the item's Standard prices stay as they are).
-      priceFields = (isAdmin() && d.costPrice !== '' ? '<div style="font-size:12.5px;color:var(--text-2);margin:2px 0 8px">ราคาทุน <b>' + esc(money(d.costPrice)) + '</b></div>' : '') +
-        '<div style="margin:6px 0 4px;font-weight:700;font-size:13px"><span class="ms" style="font-size:17px;vertical-align:middle;color:var(--accent)">sell</span> ราคาขาย — ' + esc(tgt.label) + '</div>' +
-        '<div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">' + (tgt.exists
-          ? 'แก้ตารางราคาเฉพาะของ' + esc(tgt.label) + ' · '
-          : 'ยังไม่มีตารางราคาเฉพาะ ช่องด้านล่างเริ่มจากราคาที่ใช้อยู่ตอนนี้ (' + esc(PRICE_SOURCE_LABELS[tgt.from] || tgt.from) + ') บันทึกแล้วจะเป็นตารางของ' + esc(tgt.label) + ' · ') +
-          'ใช้ทั้งตาราง ช่องว่าง = ไม่มีราคาขั้นนั้น (ไม่ดึงจากระดับอื่น) · ล้างทุกช่องแล้วบันทึก = กลับไปใช้ราคาระดับล่าง</div>' +
-        (oneUnit ? unitBox('ราคาขาย', 'ต่อ ' + unitName, priceGrid('priceTarget.prices', unitName)) :
-          unitBox('ราคาหน่วยใหญ่', 'ต่อ ' + bigName + ' · จำนวนตามจำนวน' + bigName, bigHint + priceGrid('priceTarget.bigPrices', bigName)) +
-          unitBox('ราคาหน่วยย่อย', 'ต่อ ' + unitName, priceGrid('priceTarget.prices', unitName))) +
-        '<div id="stockCostWarn" style="font-size:12px;color:var(--red-dark);margin:2px 0 6px">' + belowCostWarning(d) + '</div>' +
-        '<button class="btn" data-action="clear-price-target" style="margin-bottom:4px"><span class="ms">backspace</span> ล้างราคาเฉพาะ</button>';
-    } else if (d.type === 'oral') {
-      priceFields = '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' +
-        (isAdmin() ? field('ราคาทุน/หน่วย', optNum('costPrice')) : '') + field('ราคาขาย/หน่วย', optNum('prices.0')) + '</div>';
-    } else if (d.type === 'medicine') {
-      priceFields = '<div style="margin-bottom:6px"><label style="font-size:12px;color:var(--text-2)">ราคาทุน / ราคาขาย (Standard)</label></div>' +
-        (oneUnit ? unitBox('ราคา', 'ต่อ ' + unitName, (isAdmin() ? field('ราคาทุน / ' + unitName, optNum('costPrice')) : '') + priceGrid('prices', unitName)) :
-          unitBox('ราคาหน่วยใหญ่', 'ต่อ ' + bigName + ' · ราคาขายตามจำนวน' + bigName, bigHint + (isAdmin() ? field('ราคาทุน / ' + bigName, optNum('bigCostPrice')) : '') + priceGrid('bigPrices', bigName)) +
-          unitBox('ราคาหน่วยย่อย', 'ต่อ ' + unitName, (isAdmin() ? field('ราคาทุน / ' + unitName, optNum('costPrice')) : '') + priceGrid('prices', unitName))) +
-        '<div style="font-size:11.5px;color:var(--muted);margin:2px 0 6px">ราคาของ Sale group / Sale agent แก้ได้โดยเลือกกลุ่มหรือเซลล์ที่ตัวกรองด้านบนก่อน แล้วกดแก้ไข</div>' +
-        '<div id="stockCostWarn" style="font-size:12px;color:var(--red-dark);margin-bottom:6px">' + belowCostWarning(d) + '</div>';
-    }
-    var locOpts = stockLocOpts(d.loc);
-    return modalHeader(d.id ? 'แก้ไข' + typeLabel : 'เพิ่ม' + typeLabel + 'ใหม่') +
-      '<div style="display:grid;grid-template-columns:' + (d.type === 'medicine' ? '1fr 1fr' : '1fr') + ';gap:0 12px">' +
-        field('ประเภทสต๊อก', bindSelect('type', typeOpts)) +
-        (d.type === 'medicine' ? field('Stock ยา', bindSelect('loc', locOpts)) : '') +
-      '</div>' +
+    var head = modalHeader(d.id ? 'แก้ไข' + typeLabel : 'เพิ่ม' + typeLabel + 'ใหม่');
+    if (d.type === 'medicine') return head + medStockFormHtml(d, catOpts, typeOpts, optNum) + saveBtn();
+    var priceFields = d.type !== 'oral' ? '' : '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' +
+      (isAdmin() ? field('ราคาทุน/หน่วย', optNum('costPrice')) : '') + field('ราคาขาย/หน่วย', optNum('prices.0')) + '</div>';
+    return head +
+      field('ประเภทสต๊อก', bindSelect('type', typeOpts)) +
       field('ชื่อ' + typeLabel, bindInput('name')) +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' + field('หมวดหมู่', catSelectHtml('category', catOpts)) + field('หน่วยนับ', bindInput('unit')) + '</div>' +
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' +
-        field('หมวดหมู่', catSelectHtml('category', catOpts)) +
-        (d.type !== 'medicine' ? field('หน่วยนับ', bindInput('unit')) :
-          field('รูปแบบหน่วย', bindSelect('_units', [{ value: 'two', label: 'หน่วยใหญ่ + หน่วยย่อย' }, { value: 'one', label: 'หน่วยเดียว (ไม่มีหน่วยย่อย)' }]))) +
-      '</div>' +
-      (d.type !== 'medicine' ? '' : oneUnit
-        ? '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' + field('หน่วย (เช่น กล่อง, ขวด, หลอด)', bindInput('unit')) + '<div></div></div>'
-        : '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0 12px">' +
-            field('หน่วยใหญ่ (เช่น กล่อง)', bindInput('bigUnit')) + field('หน่วยย่อย (เช่น ขวด)', bindInput('unit')) +
-            field('จำนวน' + (d.unit || 'หน่วยย่อย') + 'ต่อ 1 ' + (d.bigUnit || 'หน่วยใหญ่'), optNum('packSize')) + '</div>') +
-      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' +
-        field('จำนวนสต๊อกขั้นต่ำ' + (d.type === 'medicine' && !oneUnit ? ' (' + (d.unit || 'หน่วยย่อย') + ')' : ''), optNum('minQty')) +
+        field('จำนวนสต๊อกขั้นต่ำ', optNum('minQty')) +
         // An existing item's quantity only changes through ปรับสต๊อก/อัพเดตสต๊อก (so it lands in the history).
-        (d.id ? '' : field('จำนวนคงเหลือเริ่มต้น' + (d.type === 'medicine' && !oneUnit ? ' (' + (d.unit || 'หน่วยย่อย') + ')' : ''), bindInput('qty', 'number', 'min="0"'))) +
+        (d.id ? '' : field('จำนวนคงเหลือเริ่มต้น', optNum('qty'))) +
       '</div>' +
       priceFields + saveBtn();
+  }
+  /** A unit name inside a label, kept live as the name is typed (see the stock-form input handler). */
+  function stockUnitSpan(d, which) {
+    var v = which === 'big' ? d.bigUnit : d.unit;
+    return '<span data-ulabel="' + which + '">' + esc(v || (which === 'big' ? 'หน่วยใหญ่' : d._units === 'one' ? 'หน่วย' : 'หน่วยย่อย')) + '</span>';
+  }
+  /**
+   * ยา form in three zones: 1 รายละเอียดยา (stock, name, หมวด, รูปแบบหน่วย, จำนวนหน่วยย่อยต่อหน่วยใหญ่),
+   * 2 หน่วยใหญ่ and 3 หน่วยย่อย (only with หน่วยใหญ่ + หน่วยย่อย) — each: ชื่อหน่วย, ราคาทุน, ขั้นต่ำ,
+   * คงเหลือขั้นต้น (new item), ราคาขายต่อหน่วย 1/3/5/10/20/50. หน่วยเดียว: zone 2 is that one unit.
+   * With a Sale group / agent picked on the list (priceTarget), the price grids edit that table.
+   */
+  function medStockFormHtml(d, catOpts, typeOpts, optNum) {
+    var two = d._units !== 'one', tgt = d.priceTarget;
+    var g2 = function (x, y) { return '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' + x + (y || '<div></div>') + '</div>'; };
+    var lab = function (html, input) { return '<div style="margin-bottom:12px"><label style="font-size:12px;color:var(--text-2);display:block;margin-bottom:4px">' + html + '</label>' + input + '</div>'; };
+    var zone = function (n, title, sub, inner) {
+      return '<div style="border:1px solid var(--border);border-radius:var(--r-sm);padding:12px 14px 2px;margin-bottom:12px">' +
+        '<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">' +
+          '<span style="width:20px;height:20px;border-radius:50%;background:var(--accent);color:#fff;font-size:11.5px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex:none">' + n + '</span>' +
+          '<b style="font-size:13px">' + esc(title) + '</b>' + (sub ? '<span style="font-size:11.5px;color:var(--muted)">' + esc(sub) + '</span>' : '') +
+        '</div>' + inner + '</div>';
+    };
+    var priceGrid = function (base, which) {
+      return '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0 12px">' +
+        STOCK_PRICE_TIERS.map(function (t, i) { return lab('จำนวน ' + t + ' ' + stockUnitSpan(d, which), optNum(base + '.' + i)); }).join('') + '</div>';
+    };
+    // k: the draft fields of this unit — name, cost, min, qty (ยอดยกมา), prices
+    var unitZone = function (n, title, sub, which, k, eg) {
+      var cost = getPath(d, k.cost);
+      var costField = !isAdmin() ? '' : !tgt ? lab('ราคาทุน / ' + stockUnitSpan(d, which), optNum(k.cost))
+        : (cost !== '' && cost != null ? lab('ราคาทุน / ' + stockUnitSpan(d, which), '<div style="padding:9px 0;font-weight:600">' + esc(money(cost)) + '</div>') : '');
+      var noPack = which === 'big' && !(Number(d.packSize) > 0)
+        ? '<div style="font-size:11.5px;color:var(--muted);margin:-4px 0 8px">ใส่จำนวนหน่วยย่อยต่อ 1 หน่วยใหญ่ในข้อ 1 ก่อน</div>' : '';
+      return zone(n, title, sub,
+        g2(field('ชื่อหน่วย (เช่น ' + eg + ')', bindInput(k.name)), costField) +
+        g2(lab('จำนวนสต๊อกขั้นต่ำ (' + stockUnitSpan(d, which) + ')', optNum(k.min)),
+          d.id ? '' : lab('จำนวนคงเหลือขั้นต้น (' + stockUnitSpan(d, which) + ')', optNum(k.qty))) +
+        '<div style="font-size:12px;color:var(--text-2);margin:0 0 6px">ราคาขายต่อ' + stockUnitSpan(d, which) + (tgt ? ' — ' + esc(tgt.label) : ' (Standard)') + '</div>' +
+        noPack + priceGrid((tgt ? 'priceTarget.' : '') + k.prices, which));
+    };
+    var small = { name: 'unit', cost: 'costPrice', min: 'minQty', qty: 'qty', prices: 'prices' };
+    // รูปแบบหน่วย: หน่วยเดียว | สองหน่วย; with สองหน่วย the จำนวนต่อ 1 หน่วยใหญ่ box sits beside it (no extra row)
+    var unitToggle = '<div class="pill-toggle" role="group" aria-label="รูปแบบหน่วย">' +
+      [{ v: 'one', t: 'หน่วยเดียว' }, { v: 'two', t: 'สองหน่วย' }].map(function (o) {
+        var on = (o.v === 'two') === two;
+        return '<button type="button" class="item' + (on ? ' active' : '') + '" data-action="stock-units" data-arg="' + o.v + '" aria-pressed="' + on + '" style="flex:1;justify-content:center;border:none;background:' + (on ? 'var(--surface)' : 'none') + ';font:inherit;font-size:13px;font-weight:' + (on ? 600 : 500) + '">' + o.t + '</button>';
+      }).join('') + '</div>';
+    var z1 = zone(1, 'รายละเอียดยา', '',
+      '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0 12px">' +
+        field('ประเภทสต๊อก', bindSelect('type', typeOpts)) + field('Stock ยา', bindSelect('loc', stockLocOpts(d.loc))) + field('หมวดหมู่', catSelectHtml('category', catOpts)) +
+      '</div>' +
+      field('ชื่อยา', bindInput('name')) +
+      g2(field('รูปแบบหน่วย', unitToggle), two ? lab('จำนวน' + stockUnitSpan(d, 'small') + 'ต่อ 1 ' + stockUnitSpan(d, 'big'), optNum('packSize')) : ''));
+    var tgtNote = !tgt ? '' :
+      '<div style="margin:2px 0 4px;font-weight:700;font-size:13px"><span class="ms" style="font-size:17px;vertical-align:middle;color:var(--accent)">sell</span> ราคาขาย — ' + esc(tgt.label) + '</div>' +
+      '<div style="font-size:11.5px;color:var(--muted);margin-bottom:10px">' + (tgt.exists
+        ? 'แก้ตารางราคาเฉพาะของ' + esc(tgt.label) + ' · '
+        : 'ยังไม่มีตารางราคาเฉพาะ ช่องราคาเริ่มจากราคาที่ใช้อยู่ตอนนี้ (' + esc(PRICE_SOURCE_LABELS[tgt.from] || tgt.from) + ') บันทึกแล้วจะเป็นตารางของ' + esc(tgt.label) + ' · ') +
+        'ใช้ทั้งตาราง ช่องว่าง = ไม่มีราคาขั้นนั้น (ไม่ดึงจากระดับอื่น) · ล้างทุกช่องแล้วบันทึก = กลับไปใช้ราคาระดับล่าง</div>';
+    var zones = two
+      ? unitZone(2, 'หน่วยใหญ่', '', 'big', { name: 'bigUnit', cost: 'bigCostPrice', min: 'bigMinQty', qty: 'qtyBig', prices: 'bigPrices' }, 'กล่อง') +
+        unitZone(3, 'หน่วยย่อย', '', 'small', small, 'ขวด')
+      : unitZone(2, 'หน่วยใหญ่', 'หน่วยเดียว', 'small', small, 'กล่อง, ขวด, หลอด');
+    return z1 + tgtNote + zones +
+      (two ? '<div style="font-size:11.5px;color:var(--muted);margin:-4px 0 6px">แจ้งเตือนใกล้หมด: ใช้จำนวนขั้นต่ำที่มากกว่า ระหว่างหน่วยใหญ่ (คิดเป็นหน่วยย่อย) กับหน่วยย่อย</div>' : '') +
+      (tgt ? '' : '<div style="font-size:11.5px;color:var(--muted);margin:2px 0 6px">ราคาของ Sale group / Sale agent แก้ได้โดยเลือกกลุ่มหรือเซลล์ที่ตัวกรองด้านบนก่อน แล้วกดแก้ไข</div>') +
+      '<div id="stockCostWarn" style="font-size:12px;color:var(--red-dark);margin:2px 0 6px">' + belowCostWarning(d) + '</div>' +
+      (tgt ? '<button class="btn" data-action="clear-price-target" style="margin-bottom:4px"><span class="ms">backspace</span> ล้างราคาเฉพาะ</button>' : '');
   }
   /** Red note listing every ราคาขาย being edited that is below the item's ราคาทุน (admin only: staff never see the cost). */
   function belowCostWarning(d) {
@@ -5469,7 +5494,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var d = state.draft;
     if (d.type === 'medicine' && d._units === 'one') {
       var none = function () { return STOCK_PRICE_TIERS.map(function () { return ''; }); };
-      d.bigUnit = ''; d.packSize = ''; d.bigCostPrice = ''; d.bigPrices = none();
+      d.bigUnit = ''; d.packSize = ''; d.bigCostPrice = ''; d.bigPrices = none(); d.bigMinQty = ''; d.qtyBig = '';
       if (d.priceTarget) d.priceTarget.bigPrices = none();
     } else if (d.type === 'medicine' && !(String(d.bigUnit || '').trim() && Number(d.packSize) > 0 && String(d.unit || '').trim())) {
       toast('error', 'กรุณาระบุหน่วยใหญ่ หน่วยย่อย และจำนวนหน่วยย่อยต่อหน่วยใหญ่ (หรือเลือก หน่วยเดียว)');
@@ -8313,6 +8338,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       case 'new-salegroup': newSaleGroupModal(); break;
       case 'edit-salegroup': editSaleGroupModal(arg); break;
       case 'delete-salegroup': deleteSaleGroupConfirm(arg); break;
+      case 'stock-units': if (state.draft && state.draft._units !== arg) { state.draft._units = arg; state.draft._hadBig = hasBigUnit(state.draft); render(); } break;
       case 'clear-price-target': state.draft.priceTarget.prices = STOCK_PRICE_TIERS.map(function () { return ''; }); state.draft.priceTarget.bigPrices = STOCK_PRICE_TIERS.map(function () { return ''; }); render(); break;
       case 'dd-price-group': openPortal('ddPriceGroup', priceGroupFilterOptions(), function (v) { state.stock.priceGroup = v; state.stock.page = 1; state.stock.reloading = true; render(); loadStock(); }, state.stock.priceGroup); break;
       case 'dd-price-agent': openPortal('ddPriceAgent', priceAgentFilterOptions(), function (v) { state.stock.priceSalesId = v; state.stock.page = 1; state.stock.reloading = true; render(); loadStock(); }, state.stock.priceSalesId); break;
@@ -8538,6 +8564,11 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       var wdCap = document.getElementById('wdCap' + wdLine[1]);
       if (wdCap) wdCap.innerHTML = withdrawLineCaption(wdL);
       return;
+    }
+    if (state.modal && state.modal.type === 'stock' && (bindPath === 'unit' || bindPath === 'bigUnit')) {
+      var ulWhich = bindPath === 'bigUnit' ? 'big' : 'small';
+      var ulText = String(val || '').trim() || (ulWhich === 'big' ? 'หน่วยใหญ่' : state.draft._units === 'one' ? 'หน่วย' : 'หน่วยย่อย');
+      document.querySelectorAll('.modal [data-ulabel="' + ulWhich + '"]').forEach(function (el) { el.textContent = ulText; });
     }
     // Stock form: any price or the cost changing re-checks the "under cost" note and box colours in place.
     if (state.modal && state.modal.type === 'stock' && (bindPath === 'bigUnit' || bindPath === 'packSize') && hasBigUnit(state.draft) !== !!state.draft._hadBig) {

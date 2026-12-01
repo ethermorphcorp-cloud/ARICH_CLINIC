@@ -303,7 +303,9 @@ var CONFIG = {
     // nothing moves between them — every pick names its stock.
     Stock: ['ItemID', 'Name', 'Category', 'Unit', 'Qty', 'CreatedAt', 'UpdatedAt', 'StockType', 'MinQty', 'CostPrice', 'Price1', 'Price3', 'Price5', 'Price10', 'Price20', 'Price50', 'StockLoc',
       // หน่วยใหญ่ (e.g. กล่อง): BigUnit name, PackSize = how many Unit (หน่วยย่อย) in one, its own ราคาทุน and ราคาขาย tiers (by box count). Qty stays in Unit.
-      'BigUnit', 'PackSize', 'BigCostPrice', 'BigPrice1', 'BigPrice3', 'BigPrice5', 'BigPrice10', 'BigPrice20', 'BigPrice50'],
+      'BigUnit', 'PackSize', 'BigCostPrice', 'BigPrice1', 'BigPrice3', 'BigPrice5', 'BigPrice10', 'BigPrice20', 'BigPrice50',
+      // BigMinQty: จำนวนสต๊อกขั้นต่ำ counted in หน่วยใหญ่ (ใกล้หมด uses the larger of it × PackSize and MinQty)
+      'BigMinQty'],
     // SaleGroups (ARICH): the Sale groups a Sales row can belong to (Status
     // 'active' | 'inactive'). Sales.GroupID points here by id, never by name.
     SaleGroups: ['GroupID', 'Name', 'Status', 'CreatedAt', 'UpdatedAt'],
@@ -384,7 +386,7 @@ var CONFIG = {
   // (see applyTextColumnFormat_), so a cell left date-formatted from earlier
   // data can't turn a quantity or price into a date.
   NUMBER_COLUMNS: {
-    Stock: ['Qty', 'MinQty', 'CostPrice', 'Price1', 'Price3', 'Price5', 'Price10', 'Price20', 'Price50', 'PackSize', 'BigCostPrice', 'BigPrice1', 'BigPrice3', 'BigPrice5', 'BigPrice10', 'BigPrice20', 'BigPrice50'],
+    Stock: ['Qty', 'MinQty', 'BigMinQty', 'CostPrice', 'Price1', 'Price3', 'Price5', 'Price10', 'Price20', 'Price50', 'PackSize', 'BigCostPrice', 'BigPrice1', 'BigPrice3', 'BigPrice5', 'BigPrice10', 'BigPrice20', 'BigPrice50'],
     PriceOverrides: ['Price1', 'Price3', 'Price5', 'Price10', 'Price20', 'Price50', 'BigPrice1', 'BigPrice3', 'BigPrice5', 'BigPrice10', 'BigPrice20', 'BigPrice50'],
     StockLog: ['QtyIn', 'QtyRemaining', 'QtyOut'],
     MedDeposits: ['QtyRemaining', 'QtyDeposited', 'PackSize'],
@@ -2047,7 +2049,7 @@ function listStock(token, opts) {
     // same rule as the row badge on the client.
     var summary = { total: rows.length, low: 0, out: 0 };
     rows.forEach(function (r) {
-      var qty = Number(r.Qty) || 0, min = numOrNull_(r.MinQty);
+      var qty = Number(r.Qty) || 0, min = stockMinOf_(r);
       if (qty <= 0) summary.out++;
       else if (min != null ? qty <= min : qty <= 10) summary.low++;
     });
@@ -2247,12 +2249,22 @@ function optionalNumber_(v, label) {
   return requireNumber_(v, label, { min: 0 });
 }
 
+/**
+ * The ใกล้หมด line of a stock item in หน่วยย่อย: the larger of จำนวนสต๊อกขั้นต่ำ (MinQty, หน่วยย่อย) and
+ * จำนวนสต๊อกขั้นต่ำหน่วยใหญ่ × จำนวนชิ้น (BigMinQty × PackSize); null when neither is set.
+ */
+function stockMinOf_(s) {
+  var m = numOrNull_(s.MinQty), pack = packSizeOf_(s), bm = pack ? numOrNull_(s.BigMinQty) : null;
+  if (bm != null) { var b = round2_(bm * pack); m = m == null ? b : Math.max(m, b); }
+  return m;
+}
+
 /** `showCost` must only be true for admins — ราคาทุน never leaves the server otherwise. */
 function mapStockOut_(s, latestLog, showCost) {
   var out = {
     id: s.ItemID, name: s.Name, category: s.Category, unit: s.Unit, qty: Number(s.Qty) || 0, row: s._row,
     type: stockTypeOf_(s), loc: stockLocOf_(s),
-    minQty: numOrNull_(s.MinQty),
+    minQty: numOrNull_(s.MinQty), bigMinQty: packSizeOf_(s) ? numOrNull_(s.BigMinQty) : null, lowAt: stockMinOf_(s),
     prices: STOCK_PRICE_TIERS.map(function (t) { return numOrNull_(s['Price' + t]); }),
     latestDate: latestLog ? dateStr_(latestLog.Date) : null,
     latestQtyRemaining: latestLog ? (Number(latestLog.QtyRemaining) || 0) : null,
@@ -2289,7 +2301,7 @@ function stockLogRow_(session, logId, date, item, kind, qtyIn, qtyOut, qtyRemain
 
 /**
  * item: {id?, type, name, category, unit, minQty, costPrice, prices:[6], qty,
- *   bigUnit, packSize, bigCostPrice, bigPrices:[6]} (หน่วยใหญ่: name, หน่วยย่อย per one, its ราคาทุน / ราคาขาย).
+ *   bigUnit, packSize, bigCostPrice, bigPrices:[6], bigMinQty, qtyBig} (หน่วยใหญ่: name, หน่วยย่อย per one, its ราคาทุน / ราคาขาย).
  * `qty` is only used when creating an item (written as a ยอดยกมา StockLog
  * entry); an existing item's quantity only changes through StockLog writes
  * (adjustStock / saveStockUpdate / importStockCsv), never through this form.
@@ -2315,6 +2327,7 @@ function saveStockItem(token, item) {
         if (!existing) throw ValidationError_('ไม่พบสินค้า');
       }
       var initialQty = isNew ? requireNumber_(item.qty || 0, 'จำนวนคงเหลือ', { min: 0 }) : 0;
+      var initialBig = isNew ? requireNumber_(item.qtyBig || 0, 'จำนวนคงเหลือขั้นต้นหน่วยใหญ่', { min: 0 }) : 0;
       var obj = Object.assign({}, existing || {}, {
         ItemID: isNew ? ('ST' + nextSeq_('STOCK', 4)) : item.id,
         Name: item.name, Category: item.category, Unit: item.unit,
@@ -2327,6 +2340,12 @@ function saveStockItem(token, item) {
       });
       STOCK_PRICE_TIERS.forEach(function (t, i) { obj['Price' + t] = optionalNumber_(prices[i], 'ราคาขาย ' + t + ' ชิ้น'); });
       applyBigUnit_(obj, item, bigPrices, isAdmin ? null : (existing || {}), '');
+      obj.BigMinQty = obj.BigUnit ? optionalNumber_(item.bigMinQty, 'จำนวนสต๊อกขั้นต่ำหน่วยใหญ่') : '';
+      if (initialBig > 0) { // ยอดยกมา typed in หน่วยใหญ่: Stock counts หน่วยย่อย
+        if (!obj.BigUnit || !(Number(obj.PackSize) > 0)) throw ValidationError_('กรุณาระบุหน่วยใหญ่และจำนวนหน่วยย่อยต่อหน่วยใหญ่');
+        initialQty = round2_(initialQty + initialBig * Number(obj.PackSize));
+        obj.Qty = initialQty;
+      }
       delete obj._row;
       if (obj.StockType === 'medicine' && (isNew || obj.StockLoc !== stockLocOf_(existing)) && !isStockLocOpen_(obj.StockLoc)) {
         throw ValidationError_('คลังยานี้ปิดอยู่ — เปิดได้ที่ ตั้งค่าคลินิก > ข้อมูลบริษัท');
@@ -2792,7 +2811,7 @@ function getStockSummary(token, opts) {
       return {
         id: s.ItemID, name: s.Name, stock: stockKeyOf_(s), category: s.Category || '', unit: s.Unit || '',
         bigUnit: packSizeOf_(s) ? String(s.BigUnit || '').trim() : '', packSize: packSizeOf_(s),
-        minQty: s.MinQty === '' || s.MinQty == null ? null : Number(s.MinQty),
+        minQty: stockMinOf_(s),
         remaining: remaining, change: change, moves: moves
       };
     });
@@ -7401,7 +7420,7 @@ function stockKeysShown_() {
 /** Every stock item for the page / LINE: name, category, unit, stock (A / B / supply), qty, min (no cost). */
 function stockViewItems_() {
   return getRows_(getSheet_(CONFIG.SHEETS.STOCK)).map(function (r) {
-    return { name: String(r.Name || ''), cat: String(r.Category || ''), unit: String(r.Unit || ''), type: stockKeyOf_(r), qty: Number(r.Qty) || 0, min: numOrNull_(r.MinQty) };
+    return { name: String(r.Name || ''), cat: String(r.Category || ''), unit: String(r.Unit || ''), type: stockKeyOf_(r), qty: Number(r.Qty) || 0, min: stockMinOf_(r) };
   });
 }
 /** The company logo (ตั้งค่าคลินิก > ข้อมูลบริษัท) as a data URI for pages served without a login; the built-in logo when there is none. */
@@ -7454,7 +7473,7 @@ function lineHeader_(title, sub, color) {
 }
 /** {itemId, name, type (A / B / supply), unit, min, before, after, delta} for one item whose stock went from `before` to `after`. */
 function stockMove_(item, before, after) {
-  return { itemId: item.ItemID, name: item.Name, type: stockKeyOf_(item), unit: item.Unit || '', min: numOrNull_(item.MinQty),
+  return { itemId: item.ItemID, name: item.Name, type: stockKeyOf_(item), unit: item.Unit || '', min: stockMinOf_(item),
     before: round2_(before), after: round2_(after), delta: round2_(after - before) };
 }
 function isLowStock_(qty, min) { return qty <= 0 || (min != null && qty < min); }
