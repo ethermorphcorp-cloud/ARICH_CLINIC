@@ -232,8 +232,12 @@ button,input,textarea,select{font-family:inherit}
   .nav-item,.preview-item{justify-content:center}
   .user-card{justify-content:center}
 }
-.sale-row{display:flex;align-items:center;gap:16px;padding:12px 16px;flex-wrap:wrap}
-.sg-split{display:grid;grid-template-columns:minmax(230px,300px) minmax(0,1fr);gap:18px;align-items:start}
+.sale-row{display:flex;align-items:center;gap:12px;padding:12px 16px;flex-wrap:wrap}
+.sg-split{display:grid;grid-template-columns:minmax(230px,300px) minmax(0,1fr);gap:16px;align-items:start}
+/* ตั้งค่า > แพทย์ / เซลล์: every button 36 tall, icon-only edit / delete 32 square */
+.ds-view .btn{height:36px;padding:0 14px;gap:6px}
+.ds-view .btn .ms{font-size:18px}
+.ds-view .btn.btn-icon{width:32px;height:32px;padding:0;justify-content:center;border-radius:8px}
 .dash-cards{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-bottom:20px}
 .dash-card{padding:14px 15px;border:1px solid var(--border);border-radius:var(--r);display:flex;gap:11px;align-items:center;min-width:0}
 .dash-card .ic{width:40px;height:40px;border-radius:12px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;flex:none}
@@ -7552,15 +7556,15 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   function settingsDoctorsView() {
     if (!settingsData.doctors) return skelBlock(5);
     function personCard(x, editAction, deleteAction, pctLabel, pct, extraLabel, extraVal) {
-      return '<div class="card" style="border:1px solid var(--border);border-radius:var(--r);padding:16px;display:flex;flex-direction:column;gap:12px">' +
+      return '<div class="card" style="border:1px solid var(--border);border-radius:var(--r);padding:20px;display:flex;flex-direction:column;gap:12px">' +
         '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
           '<div><div style="font-weight:700;font-size:14px">' + esc(x.name) + '</div>' +
-          '<span class="tag-badge" style="background:' + (x.status === 'active' ? 'var(--green-soft)' : 'var(--red-soft)') + ';margin-top:6px;display:inline-block">' + (x.status === 'active' ? 'ทำงาน' : 'พักงาน') + '</span></div>' +
+          '<span class="tag-badge" style="background:' + (x.status === 'active' ? 'var(--green-soft)' : 'var(--red-soft)') + ';margin-top:4px;display:inline-block">' + (x.status === 'active' ? 'ทำงาน' : 'พักงาน') + '</span></div>' +
           (isAdmin() ? '<div style="display:flex;gap:4px;flex:none">' +
-            '<button class="btn" data-action="' + editAction + '" data-arg="' + esc(x.id) + '"><span class="ms">edit</span></button>' +
-            '<button class="btn" data-action="' + deleteAction + '" data-arg="' + esc(x.id) + '"><span class="ms">delete</span></button></div>' : '') +
+            '<button class="btn btn-icon" data-action="' + editAction + '" data-arg="' + esc(x.id) + '" title="แก้ไข"><span class="ms">edit</span></button>' +
+            '<button class="btn btn-icon" data-action="' + deleteAction + '" data-arg="' + esc(x.id) + '" title="ลบ"><span class="ms">delete</span></button></div>' : '') +
         '</div>' +
-        '<div style="display:flex;gap:20px;border-top:1px solid var(--border-lighter);padding-top:10px">' +
+        '<div style="display:flex;gap:24px;border-top:1px solid var(--border-lighter);padding-top:12px">' +
           '<div><div style="font-size:11px;color:var(--muted)">' + esc(pctLabel) + '</div><div style="font-size:16px;font-weight:700;color:var(--accent)">' + pct + '%</div></div>' +
           (extraLabel ? '<div><div style="font-size:11px;color:var(--muted)">' + esc(extraLabel) + '</div><div style="font-size:16px;font-weight:700">' + extraVal + '</div></div>' : '') +
         '</div>' +
@@ -7582,19 +7586,19 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
         : '<div style="font-size:13px;font-weight:600">' + esc(groupName(x.groupId) || '-') + '</div>';
       var active = x.status === 'active';
       return '<div class="card sale-row">' +
-        '<div style="flex:1 1 170px;min-width:150px"><div style="font-size:11px;color:var(--muted);margin-bottom:3px">ชื่อเซลล์</div><div style="font-weight:700;font-size:14px">' + esc(x.name) + '</div></div>' +
-        cellOf('Sale group', groupCell, '190px') +
-        cellOf('สถานะ', '<span class="tag-badge" style="background:' + (active ? 'var(--green-soft)' : 'var(--red-soft)') + '">' + (active ? 'ทำงาน' : 'พักงาน') + '</span>', '90px') +
-        cellOf('อัตราค่าคอม', '<div style="font-size:16px;font-weight:700;color:var(--accent)">' + (Number(x.commissionRate) || 0) + '%</div>', '100px') +
-        (isAdmin() ? '<div style="display:flex;gap:4px;flex:none"><button class="btn" data-action="edit-sales" data-arg="' + esc(x.id) + '" title="แก้ไข"><span class="ms">edit</span></button>' +
-          '<button class="btn" data-action="delete-sales" data-arg="' + esc(x.id) + '" title="ลบ"><span class="ms">delete</span></button></div>' : '') +
+        '<div style="flex:1 1 120px;min-width:110px"><div style="font-size:11px;color:var(--muted);margin-bottom:3px">ชื่อเซลล์</div><div style="font-weight:700;font-size:14px">' + esc(x.name) + '</div></div>' +
+        cellOf('Sale group', groupCell, '160px') +
+        cellOf('สถานะ', '<span class="tag-badge" style="background:' + (active ? 'var(--green-soft)' : 'var(--red-soft)') + '">' + (active ? 'ทำงาน' : 'พักงาน') + '</span>', '72px') +
+        cellOf('อัตราค่าคอม', '<div style="font-size:16px;font-weight:700;color:var(--accent)">' + (Number(x.commissionRate) || 0) + '%</div>', '84px') +
+        (isAdmin() ? '<div style="display:flex;gap:4px;flex:none;margin-left:auto"><button class="btn btn-icon" data-action="edit-sales" data-arg="' + esc(x.id) + '" title="แก้ไข"><span class="ms">edit</span></button>' +
+          '<button class="btn btn-icon" data-action="delete-sales" data-arg="' + esc(x.id) + '" title="ลบ"><span class="ms">delete</span></button></div>' : '') +
       '</div>';
     }).join('');
     var groupRow = function (id, name, count, g) {
       var on = id === selGroup, inactive = g && g.status === 'inactive';
       var icon = g ? 'groups' : (id === '__all__' ? 'diversity_3' : 'person_off');
-      return '<div data-action="select-salegroup" data-arg="' + esc(id) + '" style="display:flex;align-items:center;gap:8px;padding:11px 12px;border-radius:var(--r-sm);cursor:pointer;border:1px solid ' + (on ? 'var(--accent)' : 'transparent') + ';background:' + (on ? 'var(--accent-soft)' : 'transparent') + '">' +
-        '<span class="ms" style="font-size:19px;color:' + (on ? 'var(--accent)' : 'var(--muted)') + '">' + icon + '</span>' +
+      return '<div data-action="select-salegroup" data-arg="' + esc(id) + '" style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:var(--r-sm);cursor:pointer;border:1px solid ' + (on ? 'var(--accent)' : 'transparent') + ';background:' + (on ? 'var(--accent-soft)' : 'transparent') + '">' +
+        '<span class="ms" style="font-size:20px;color:' + (on ? 'var(--accent)' : 'var(--muted)') + '">' + icon + '</span>' +
         '<div style="flex:1;min-width:0"><div style="font-weight:' + (on ? 700 : 600) + ';font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(name) + '</div>' +
         (inactive ? '<div style="font-size:11px;color:var(--red-dark)">ปิดใช้งาน</div>' : '') + '</div>' +
         '<span class="tag-badge" style="background:' + (on ? '#fff' : 'var(--border-soft)') + '">' + count + ' คน</span>' +
@@ -7606,28 +7610,28 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       groupRow('__none__', 'ไม่มีกลุ่ม', noGroupCount, null);
     var curGroup = (settingsData.groups || []).filter(function (g) { return g.id === selGroup; })[0];
     var rightTitle = curGroup ? curGroup.name : (selGroup === '__all__' ? 'เซลล์ทั้งหมด' : 'เซลล์ที่ยังไม่มีกลุ่ม');
-    var rightActions = isAdmin() ? (curGroup ? '<button class="btn" data-action="edit-salegroup" data-arg="' + esc(curGroup.id) + '" title="แก้ไขกลุ่ม"><span class="ms">edit</span></button>' +
-      '<button class="btn" data-action="delete-salegroup" data-arg="' + esc(curGroup.id) + '" title="ลบกลุ่ม"><span class="ms">delete</span></button>' : '') +
+    var rightActions = isAdmin() ? (curGroup ? '<button class="btn" data-action="edit-salegroup" data-arg="' + esc(curGroup.id) + '" title="แก้ไขกลุ่ม" style="width:36px;padding:0;justify-content:center"><span class="ms">edit</span></button>' +
+      '<button class="btn" data-action="delete-salegroup" data-arg="' + esc(curGroup.id) + '" title="ลบกลุ่ม" style="width:36px;padding:0;justify-content:center"><span class="ms">delete</span></button>' : '') +
       '<button class="btn btn-primary" data-action="new-sales"><span class="ms">add</span> เพิ่มเซลล์</button>' : '';
-    return '' +
+    return '<div class="ds-view">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px"><div style="font-weight:700;font-size:14.5px">แพทย์</div>' +
         (isAdmin() ? '<button class="btn btn-primary" data-action="new-doctor"><span class="ms">add</span> เพิ่มแพทย์</button>' : '') + '</div>' +
-      '<div class="grid-fit" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin-bottom:26px">' +
+      '<div class="grid-fit" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin-bottom:32px">' +
         (doctorCards || '<div class="empty-state">ไม่มีข้อมูล</div>') + '</div>' +
       '<div class="sg-split">' +
-        '<div class="card" style="border:1px solid var(--border);border-radius:var(--r);padding:14px;align-self:start">' +
-          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px"><div style="font-weight:700;font-size:14.5px">Sale group</div>' +
+        '<div class="card" style="border:1px solid var(--border);border-radius:var(--r);padding:16px;align-self:start">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><div style="font-weight:700;font-size:14.5px">Sale group</div>' +
             (isAdmin() ? '<button class="btn" data-action="new-salegroup"><span class="ms">add</span> เพิ่มกลุ่ม</button>' : '') + '</div>' +
-          '<div style="font-size:11.5px;color:var(--muted);margin-bottom:10px">เซลล์ 1 คนอยู่ได้ 1 กลุ่ม · ราคายาตั้งตามกลุ่มหรือตามเซลล์ได้ที่หน้าจัดการสินค้า/บริการ · ลบหรือปิดกลุ่มที่ยังมีสมาชิกไม่ได้</div>' +
+          '<div style="font-size:11.5px;color:var(--muted);margin-bottom:12px;line-height:1.6">เซลล์ 1 คนอยู่ได้ 1 กลุ่ม · ราคายาตั้งตามกลุ่มหรือตามเซลล์ได้ที่หน้าจัดการสินค้า/บริการ · ลบหรือปิดกลุ่มที่ยังมีสมาชิกไม่ได้</div>' +
           '<div style="display:flex;flex-direction:column;gap:4px">' + groupList + '</div>' +
         '</div>' +
-        '<div>' +
+        '<div style="padding-top:16px">' +
           '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap"><div style="font-weight:700;font-size:14.5px">' + (curGroup ? '<span style="color:var(--muted);font-weight:500">เซลล์ใน</span> ' : '') + esc(rightTitle) + '</div>' +
-            '<div style="display:flex;gap:6px">' + rightActions + '</div></div>' +
-          '<div style="display:flex;flex-direction:column;gap:10px">' +
+            '<div style="display:flex;gap:8px">' + rightActions + '</div></div>' +
+          '<div style="display:flex;flex-direction:column;gap:8px">' +
             (salesCards || '<div class="empty-state">' + (curGroup ? 'ยังไม่มีเซลล์ในกลุ่มนี้' : (selGroup === '__all__' ? 'ยังไม่มีเซลล์' : 'ไม่มีเซลล์ที่ไม่มีกลุ่ม')) + '</div>') + '</div>' +
         '</div>' +
-      '</div>';
+      '</div></div>';
   }
   /** The Sale group shown on the right: ทั้งหมด (default), ไม่มีกลุ่ม, or a group that still exists. */
   function selectedGroupId() {
