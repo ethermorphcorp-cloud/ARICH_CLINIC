@@ -1323,7 +1323,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       var low = stockLowAt(s) != null ? qty <= stockLowAt(s) : qty <= 10;
       var badge = qty <= 0 ? '<span class="tag-badge" style="background:var(--red-soft);color:var(--red-dark)">' + (qty < 0 ? 'ติดลบ' : 'หมด') + '</span>' : (low ? '<span class="tag-badge" style="background:var(--amber-soft);color:var(--amber-dark)">ใกล้หมด</span>' : '');
       return '<div class="card m-item">' +
-        '<span class="m-main"><b>' + esc(s.name) + '</b>' +
+        '<span class="m-main"><b>' + esc(s.name) + '</b>' + (s.productGroup ? '<span class="m-sub">Product group: ' + esc(s.productGroup) + '</span>' : '') +
           '<span class="m-sub">' + esc(s.category || '-') + (stockLowAt(s) != null ? ' · ขั้นต่ำ ' + esc(stockLowAt(s)) : '') + (s.latestDate ? ' · อัพเดต ' + esc(s.latestDate) : '') + '</span>' +
           (badge ? '<span class="m-tags">' + badge + '</span>' : '') + '</span>' +
         '<span class="m-qty"><b style="color:' + (qty <= 0 ? 'var(--red-dark)' : low ? 'var(--amber-dark)' : 'var(--text)') + '">' + esc(Number(qty).toLocaleString('en-US')) + '</b><small>' + esc(s.unit || '') + (isMed ? ' พร้อมใช้' : '') + '</small>' +
@@ -1839,10 +1839,11 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   /* ---- "+ สร้างหมวดหมู่ใหม่" in a form's category dropdown: pick it, type the name; saving the form adds it ---- */
   var NEW_CAT = '__new__';
   /** The category select of `path`, with the new-category choice and, when picked, the box for its name. */
-  function catSelectHtml(path, opts) {
+  function catSelectHtml(path, opts, what) {
+    what = what || 'หมวดหมู่';
     var picked = getPath(state.draft, path) === NEW_CAT;
-    return bindSelect(path, opts.concat([{ value: NEW_CAT, label: '+ สร้างหมวดหมู่ใหม่' }])) +
-      (picked ? '<input type="text" data-bind="' + path + 'New" value="' + esc(getPath(state.draft, path + 'New') || '') + '" placeholder="ชื่อหมวดหมู่ใหม่" style="' + inputStyle + ';margin-top:6px" autofocus>' : '');
+    return bindSelect(path, opts.concat([{ value: NEW_CAT, label: '+ สร้าง' + what + 'ใหม่' }])) +
+      (picked ? '<input type="text" data-bind="' + path + 'New" value="' + esc(getPath(state.draft, path + 'New') || '') + '" placeholder="ชื่อ' + esc(what) + 'ใหม่" style="' + inputStyle + ';margin-top:6px" autofocus>' : '');
   }
   /**
    * Before a form saves: every category field set to "+ สร้างหมวดหมู่ใหม่" gets its typed name, which is added to
@@ -1852,7 +1853,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var todo = fields.filter(function (f) { return f.obj[f.key] === NEW_CAT; });
     if (!todo.length) return Promise.resolve();
     var missing = todo.filter(function (f) { return !String(f.obj[f.key + 'New'] || '').trim(); })[0];
-    if (missing) { toast('error', 'กรุณาระบุชื่อหมวดหมู่ใหม่'); return Promise.reject(new Error('no name')); }
+    if (missing) { toast('error', type === 'productGroup' ? 'กรุณาระบุชื่อ Product group ใหม่' : 'กรุณาระบุชื่อหมวดหมู่ใหม่'); return Promise.reject(new Error('no name')); }
     var names = {};
     todo.forEach(function (f) { names[String(f.obj[f.key + 'New']).trim()] = true; });
     return Object.keys(names).reduce(function (p, name) {
@@ -3330,7 +3331,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   function addSupplyRow() { state.draft.supplies.push({ itemId: '', name: '', qty: 1, unit: '' }); render(); }
   function removeSupplyRow(idx) { state.draft.supplies.splice(idx, 1); render(); }
   function addMedicineRow() { state.draft.medicineItems.push(newDispenseLine()); render(); }
-  function removeMedicineRow(idx) { state.draft.medicineItems.splice(idx, 1); render(); updateRecordPreview(); }
+  function removeMedicineRow(idx) { state.draft.medicineItems.splice(idx, 1); repriceGroupedLines(-1, true); render(); updateRecordPreview(); }
   /** ถือยาเข้า / ใช้ยาฝาก / Messenger rows: add takes the group name, remove takes "group:index". */
   function addLineRow(group) { state.draft[group].push(NEW_LINE[group]()); render(); }
   function removeLineRow(arg) { var p = String(arg).split(':'); state.draft[p[0]].splice(Number(p[1]), 1); render(); }
@@ -3467,11 +3468,27 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     });
     return best != null ? best : first;
   }
+  /**
+   * Product group: the quantity line l's ราคาขาย tier is picked by — its own, or with an item in a Product group,
+   * the total of the record's lines whose items share that group and unit (หน่วยย่อย / หน่วยใหญ่), so 2 + 3 of two
+   * ยา in one group both get the 5 tier (groupTierQty_ in Code.js does the same on save).
+   */
+  function medicineTierQty(l) {
+    var big = l.unitMode === 'big', own = big ? l.qtyBig : l.qtyDispensed;
+    var item = medicineStockItem(l.itemId), g = item && item.productGroup ? normName(item.productGroup) : '';
+    var lines = state.draft && state.draft.medicineItems;
+    if (!g || !lines || lines.indexOf(l) < 0) return own;
+    return lines.reduce(function (sum, x) {
+      if (x.other || !x.itemId || (x.unitMode === 'big') !== big) return sum;
+      var xi = medicineStockItem(x.itemId);
+      return xi && xi.productGroup && normName(xi.productGroup) === g ? Math.round((sum + (Number(big ? x.qtyBig : x.qtyDispensed) || 0)) * 100) / 100 : sum;
+    }, 0);
+  }
   /** The line's เซลล์ price for its unit (หน่วยย่อย or หน่วยใหญ่), written onto the line. */
   function priceMedicineLine(l, salesId) {
     var item = medicineStockItem(l.itemId);
-    if (l.unitMode === 'big') { var b = salesBigPriceFor(item, salesId, l.qtyBig); l.bigUnitPrice = b == null ? '' : b; }
-    else { var p = salesPriceFor(item, salesId, l.qtyDispensed); l.unitPrice = p == null ? '' : p; }
+    if (l.unitMode === 'big') { var b = salesBigPriceFor(item, salesId, medicineTierQty(l)); l.bigUnitPrice = b == null ? '' : b; }
+    else { var p = salesPriceFor(item, salesId, medicineTierQty(l)); l.unitPrice = p == null ? '' : p; }
   }
   /** Re-prices the ซื้อยาเพิ่ม lines whose price nobody typed (after an item / qty / เซลล์ change). */
   function repriceMedicineLines(d) {
@@ -3479,6 +3496,26 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       if (l._priceTyped || l.other || !l.itemId) return;
       priceMedicineLine(l, d.salesId);
       recalcDispenseLine(l);
+    });
+  }
+  /**
+   * After one line's ยา / จำนวน / หน่วย changed: the other un-typed lines in a Product group get their price again
+   * (the group's total moved), patched in place — price box and row — so typing keeps its caret.
+   */
+  function repriceGroupedLines(skip, noPatch) {
+    var d = state.draft;
+    (d && d.medicineItems || []).forEach(function (l, j) {
+      if (j === skip || l._priceTyped || l.other || !l.itemId) return;
+      var item = medicineStockItem(l.itemId);
+      if (!item || !item.productGroup) return;
+      var key = l.unitMode === 'big' ? 'bigUnitPrice' : 'unitPrice', before = l[key];
+      priceMedicineLine(l, d.salesId);
+      if (l[key] === before) return;
+      recalcDispenseLine(l);
+      if (noPatch) return;
+      var el = document.querySelector('[data-bind="medicineItems.' + j + '.' + key + '"]');
+      if (el) el.value = l[key];
+      patchDispenseRow(j);
     });
   }
   /** Patient search suggestions with an avatar-initial circle + name/phone (record modal patient picker). */
@@ -4937,6 +4974,8 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   }
   /** The ใกล้หมด line in หน่วยย่อย (server lowAt: the larger of จำนวนขั้นต่ำ and ขั้นต่ำหน่วยใหญ่ × จำนวนชิ้น). */
   function stockLowAt(s) { return s.lowAt !== undefined ? s.lowAt : s.minQty; }
+  /** "Product group: X" under an item's name (nothing when it has none). */
+  function stockGroupLine(s) { return s.productGroup ? '<div style="font-size:11px;color:var(--muted);margin-top:2px">Product group: ' + esc(s.productGroup) + '</div>' : ''; }
   function stockItemRowHtml(s, isMed, showCost) {
     var qty = s.latestQtyRemaining != null ? s.latestQtyRemaining : s.qty;
     // ใกล้หมด uses the item's own จำนวนสต๊อกขั้นต่ำ when set (ยา with หน่วยใหญ่: the larger of the two), else the old fixed threshold of 10.
@@ -4949,7 +4988,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     '</td>';
     var open = state.stock.panel && state.stock.panel.item && state.stock.panel.item.id === s.id;
     return '<tr data-action="stock-history" data-arg="' + esc(s.id) + '" title="คลิกเพื่อดูประวัติการเคลื่อนไหว" style="cursor:pointer' + (open ? ';background:var(--hover-bg)' : '') + '">' +
-      '<td style="padding:10px 12px">' + esc(s.name) + '</td>' +
+      '<td style="padding:10px 12px">' + esc(s.name) + stockGroupLine(s) + '</td>' +
       '<td>' + esc(s.category) + '</td>' +
       '<td' + (isMed ? ' style="white-space:nowrap"' : '') + '>' + (isMed ? stockQtyCell(s, stockLowAt(s), true) : stockNumCell(s.minQty)) + '</td>' +
       '<td style="white-space:nowrap">' + (isMed ? stockQtyCell(s, qty, true) : esc(qty) + ' ' + esc(s.unit)) + qtyBadge + dateNote + '</td>' +
@@ -5323,7 +5362,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   /* ---- เพิ่ม/แก้ไข รายการ ---- */
   function newStockModal() {
     var blanks = function () { return STOCK_PRICE_TIERS.map(function () { return ''; }); };
-    openModal('stock', { type: state.stock.type, loc: state.stock.loc, name: '', category: (state.master.stockCategories[0] || {}).name || '', unit: '', minQty: '', qty: '', costPrice: '', prices: blanks(), bigUnit: '', packSize: '', bigCostPrice: '', bigPrices: blanks(), bigMinQty: '', qtyBig: '', _autoBig: {}, _hadBig: false, _units: 'two', priceTarget: null });
+    openModal('stock', { type: state.stock.type, loc: state.stock.loc, name: '', category: (state.master.stockCategories[0] || {}).name || '', unit: '', minQty: '', qty: '', costPrice: '', prices: blanks(), bigUnit: '', packSize: '', bigCostPrice: '', bigPrices: blanks(), bigMinQty: '', qtyBig: '', productGroup: '', _autoBig: {}, _hadBig: false, _units: 'two', priceTarget: null });
   }
   function editStockModal(id) {
     var s = stockItemById(id);
@@ -5351,7 +5390,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       minQty: blank(s.minQty), costPrice: blank(s.costPrice),
       prices: STOCK_PRICE_TIERS.map(function (t, i) { return blank(std[i]); }),
       bigUnit: s.bigUnit || '', packSize: blank(s.packSize), bigCostPrice: blank(s.bigCostPrice), bigMinQty: blank(s.bigMinQty),
-      bigPrices: STOCK_PRICE_TIERS.map(function (t, i) { return blank(stdBig[i]); }), _autoBig: {}, _hadBig: hasBigUnit(s), _units: hasBigUnit(s) ? 'two' : 'one',
+      bigPrices: STOCK_PRICE_TIERS.map(function (t, i) { return blank(stdBig[i]); }), productGroup: s.productGroup || '', _autoBig: {}, _hadBig: hasBigUnit(s), _units: hasBigUnit(s) ? 'two' : 'one',
       priceTarget: target
     }));
   }
@@ -5393,6 +5432,12 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
    * คงเหลือขั้นต้น (new item), ราคาขายต่อหน่วย 1/3/5/10/20/50. หน่วยเดียว: zone 2 is that one unit.
    * With a Sale group / agent picked on the list (priceTarget), the price grids edit that table.
    */
+  /** Product group choices: none, then ตั้งค่า > หมวดหมู่ > Product group (plus the item's own when it is no longer listed). */
+  function productGroupOpts(cur) {
+    var list = (state.master.productGroups || []).map(function (g) { return { value: g.name, label: g.name }; });
+    if (cur && cur !== NEW_CAT && !list.some(function (o) { return sameName(o.value, cur); })) list.push({ value: cur, label: cur });
+    return [{ value: '', label: '— ไม่มี —' }].concat(list);
+  }
   function medStockFormHtml(d, catOpts, typeOpts, optNum) {
     var two = d._units !== 'one', tgt = d.priceTarget;
     var g2 = function (x, y) { return '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' + x + (y || '<div></div>') + '</div>'; };
@@ -5433,7 +5478,9 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0 12px">' +
         field('ประเภทสต๊อก', bindSelect('type', typeOpts)) + field('Stock ยา', bindSelect('loc', stockLocOpts(d.loc))) + field('หมวดหมู่', catSelectHtml('category', catOpts)) +
       '</div>' +
-      field('ชื่อยา', bindInput('name')) +
+      '<div style="display:grid;grid-template-columns:3fr 1fr;gap:0 12px">' + // ชื่อยา : Product group = 3 : 1
+        field('ชื่อยา', bindInput('name')) + field('Product group', catSelectHtml('productGroup', productGroupOpts(d.productGroup), ' Product group ')) +
+      '</div>' +
       g2(field('รูปแบบหน่วย', unitToggle), two ? lab('จำนวน' + stockUnitSpan(d, 'small') + 'ต่อ 1 ' + stockUnitSpan(d, 'big'), optNum('packSize')) : ''));
     var tgtNote = !tgt ? '' :
       '<div style="margin:2px 0 4px;font-weight:700;font-size:13px"><span class="ms" style="font-size:17px;vertical-align:middle;color:var(--accent)">sell</span> ราคาขาย — ' + esc(tgt.label) + '</div>' +
@@ -5500,7 +5547,9 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       toast('error', 'กรุณาระบุหน่วยใหญ่ หน่วยย่อย และจำนวนหน่วยย่อยต่อหน่วยใหญ่ (หรือเลือก หน่วยเดียว)');
       return;
     }
-    resolveNewCategories('stock', [{ obj: state.draft, key: 'category' }]).then(function () { return call('saveStockItem', session.token, state.draft); }).then(function () { toast('success', 'บันทึกแล้ว'); closeModal(); afterStockLogWrite(); refreshStockSuggestCache(); });
+    resolveNewCategories('stock', [{ obj: state.draft, key: 'category' }])
+      .then(function () { return resolveNewCategories('productGroup', [{ obj: state.draft, key: 'productGroup' }]); })
+      .then(function () { return call('saveStockItem', session.token, state.draft); }).then(function () { toast('success', 'บันทึกแล้ว'); closeModal(); afterStockLogWrite(); refreshStockSuggestCache(); });
   }
 
   /* ---- ปรับสต๊อก: one item, รับเข้า / เบิกออก / ปรับยอดคงเหลือ ---- */
@@ -5541,6 +5590,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   /* ---- อัปโหลด CSV ---- */
   // Header text -> field. The ราคาขาย tier columns are matched by their "N ชิ้น" number.
   var STOCK_CSV_COLUMNS = [
+    { re: /product\s*group/i, key: 'productGroup' },
     { re: /ขั้นต่ำ.*หน่วยใหญ่/, key: 'bigMinQty' }, { re: /คงเหลือ.*หน่วยใหญ่/, key: 'qtyBig' }, // before the plain ขั้นต่ำ / คงเหลือ
     { re: /^ชื่อ/, key: 'name' }, { re: /หมวด/, key: 'category' }, { re: /ชิ้น.*หน่วยใหญ่|ต่อหน่วยใหญ่/, key: 'packSize' }, { re: /ทุน.*หน่วยใหญ่/, key: 'bigCostPrice' },
     { re: /^หน่วยใหญ่/, key: 'bigUnit' }, { re: /หน่วย/, key: 'unit' },
@@ -5550,7 +5600,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var h = [type === 'supply' ? 'ชื่อเวชภัณฑ์' : 'ชื่อยา', 'หมวดหมู่', 'หน่วย', 'จำนวนสต๊อกขั้นต่ำ', 'จำนวนคงเหลือ'];
     if (type === 'oral') return h.concat(['ราคาทุน', 'ราคาขาย']); // ราคาขาย = ราคาขาย/หน่วย (the 1-ชิ้น price)
     return type === 'medicine' ? h.concat(['ราคาทุน'], STOCK_PRICE_TIERS.map(function (t) { return 'ราคาขาย จำนวน ' + t + ' ชิ้น'; }),
-      ['หน่วยใหญ่', 'จำนวนชิ้นต่อหน่วยใหญ่', 'ราคาทุนหน่วยใหญ่', 'จำนวนสต๊อกขั้นต่ำหน่วยใหญ่', 'จำนวนคงเหลือหน่วยใหญ่'], STOCK_PRICE_TIERS.map(function (t) { return 'ราคาขายหน่วยใหญ่ จำนวน ' + t; })) : h;
+      ['หน่วยใหญ่', 'จำนวนชิ้นต่อหน่วยใหญ่', 'ราคาทุนหน่วยใหญ่', 'จำนวนสต๊อกขั้นต่ำหน่วยใหญ่', 'จำนวนคงเหลือหน่วยใหญ่'], STOCK_PRICE_TIERS.map(function (t) { return 'ราคาขายหน่วยใหญ่ จำนวน ' + t; }), ['Product group']) : h;
   }
   function downloadStockCsvTemplate() {
     var csv = '﻿' + stockCsvHeaders(state.stock.type).join(',') + '\r\n';
@@ -5607,7 +5657,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
         var key = colMap[ci], v = cells[ci] == null ? '' : String(cells[ci]).trim();
         if (key.indexOf('bigprice') === 0) o.bigPrices[STOCK_PRICE_TIERS.indexOf(Number(key.slice(8)))] = num(v);
         else if (key.indexOf('price') === 0) o.prices[STOCK_PRICE_TIERS.indexOf(Number(key.slice(5)))] = num(v);
-        else o[key] = (key === 'name' || key === 'category' || key === 'unit' || key === 'bigUnit') ? v : num(v);
+        else o[key] = (key === 'name' || key === 'category' || key === 'unit' || key === 'bigUnit' || key === 'productGroup') ? v : num(v);
       });
       return o;
     });
@@ -7655,8 +7705,9 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     call('listCategories', session.token).then(function (res) { settingsData.categories = res.data; render(); });
   }
   // 'treatment' categories group the รายการหัตถการ (จัดการสินค้า/บริการ).
-  var CAT_TYPE_LABEL = { stock: 'หมวดหมู่สินค้า', treatment: 'หมวดหมู่หัตถการ', expense: 'หมวดหมู่ค่าใช้จ่าย' };
-  var CAT_TYPE_ORDER = ['stock', 'treatment', 'expense'];
+  var CAT_TYPE_LABEL = { stock: 'หมวดหมู่สินค้า', treatment: 'หมวดหมู่หัตถการ', expense: 'หมวดหมู่ค่าใช้จ่าย', productGroup: 'Product group' };
+  var CAT_TYPE_HINT = { productGroup: 'ยาที่อยู่ใน Product group เดียวกัน รวมจำนวนกันตอนคิดราคาขั้นบันได (1/3/5/10/20/50)' };
+  var CAT_TYPE_ORDER = ['stock', 'productGroup', 'treatment', 'expense'];
   function settingsCategoriesView() {
     if (!settingsData.categories) { loadCategoriesTab(); return skelBlock(5); }
     var groups = CAT_TYPE_ORDER.map(function (t) {
@@ -7668,7 +7719,8 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       }).join('');
       var addChip = isAdmin() ? '<button type="button" class="cat-chip-add" data-action="new-category" data-arg="' + t + '"><span class="ms" style="font-size:14px">add</span> เพิ่ม</button>' : '';
       return '<div style="margin-bottom:18px">' +
-        '<div style="font-size:12.5px;color:var(--text-2);font-weight:600;margin-bottom:9px">' + esc(CAT_TYPE_LABEL[t]) + '</div>' +
+        '<div style="font-size:12.5px;color:var(--text-2);font-weight:600;margin-bottom:' + (CAT_TYPE_HINT[t] ? 2 : 9) + 'px">' + esc(CAT_TYPE_LABEL[t]) + '</div>' +
+        (CAT_TYPE_HINT[t] ? '<div style="font-size:11.5px;color:var(--muted);margin-bottom:9px">' + esc(CAT_TYPE_HINT[t]) + '</div>' : '') +
         '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">' + (chips || '<span style="font-size:12.5px;color:var(--muted)">ไม่มีข้อมูล</span>') + addChip + '</div>' +
       '</div>';
     }).join('');
@@ -7689,7 +7741,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var d = state.draft;
     return modalHeader(d.id ? 'แก้ไขหมวดหมู่' : 'เพิ่มหมวดหมู่') +
       '<div style="font-size:12px;color:var(--muted);margin:-8px 0 12px">' + esc(CAT_TYPE_LABEL[d.type] || '') + '</div>' +
-      field('ชื่อหมวดหมู่', bindInput('name')) + field('ลำดับ', bindInput('sortOrder', 'number')) + saveBtn();
+      field(d.type === 'productGroup' ? 'ชื่อ Product group' : 'ชื่อหมวดหมู่', bindInput('name')) + field('ลำดับ', bindInput('sortOrder', 'number')) + saveBtn();
   }
   function saveCategoryModal() {
     call('saveCategory', session.token, state.draft).then(function () { toast('success', 'บันทึกแล้ว'); closeModal(); settingsData.categories = null; loadCategoriesTab(); refreshMaster(); });
@@ -7807,7 +7859,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
         '<button class="btn btn-primary" data-action="check-line-setup"><span class="ms">fact_check</span> ตรวจสอบการตั้งค่า LINE</button>' +
         '<button class="btn" data-action="send-line-summary"><span class="ms">send</span> ส่งข้อความทดสอบ</button>' +
-        '<button class="btn" data-action="install-line-trigger"><span class="ms">schedule</span> ตั้งเวลาส่งอัตโนมัติ</button>' +
+        '<button class="btn" data-action="install-line-trigger"><span class="ms">schedule</span> ตั้งเวลาส่งอัตโนมัติ' + (lineSummaryTime() ? ' (' + lineSummaryTime() + ' น.)' : '') + '</button>' +
       '</div></div>' : '') +
     (isAdmin() ? '<div class="card" style="border:1px solid var(--border);border-radius:var(--r);padding:18px;max-width:520px;margin-top:16px">' +
       '<div style="font-weight:700;margin-bottom:4px">รูปภาพหน้าเข้าสู่ระบบ (Login)</div>' +
@@ -8042,12 +8094,26 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   function sendLineSummaryNow() {
     call('sendLineDailySummary', session.token).then(function (res) { toast('success', res.message || 'ส่งแล้ว'); });
   }
+  /** The daily LINE send time kept in ตั้งค่า (lineSummaryTime) as 'HH:MM', '' when never set. */
+  function lineSummaryTime() {
+    var v = settingsData.clinicInfo && settingsData.clinicInfo.lineSummaryTime;
+    if (!v) return '';
+    var m = String(v).match(/(\d{1,2}):(\d{2})/);
+    return m ? ('0' + m[1]).slice(-2) + ':' + m[2] : '';
+  }
   function installLineTriggerAction() {
-    Swal.fire({ title: 'ตั้งเวลาส่งอัตโนมัติทุกวัน (ชั่วโมงที่ 0-23)', input: 'number', inputValue: 20, showCancelButton: true, confirmButtonText: 'ตั้งเวลา', cancelButtonText: 'ยกเลิก' })
-      .then(function (r) {
-        if (!r.isConfirmed) return;
-        call('installDailyLineSummaryTrigger', session.token, Number(r.value)).then(function (res) { toast('success', res.message || 'ตั้งเวลาแล้ว'); });
+    Swal.fire({
+      title: 'ตั้งเวลาส่งอัตโนมัติทุกวัน', input: 'time', inputValue: lineSummaryTime() || '20:00',
+      html: '<div style="font-size:13px;color:var(--muted-2)">ส่งสรุปยอดประจำวัน, ปรับสต๊อกคลีนิค และสต๊อกใกล้หมด · Google ส่งคลาดได้ราว 15 นาที</div>',
+      showCancelButton: true, confirmButtonText: 'ตั้งเวลา', cancelButtonText: 'ยกเลิก',
+      inputValidator: function (v) { return /^\d{2}:\d{2}$/.test(v || '') ? null : 'กรุณาระบุเวลา'; }
+    }).then(function (r) {
+      if (!r.isConfirmed) return;
+      call('installDailyLineSummaryTrigger', session.token, r.value).then(function (res) {
+        if (settingsData.clinicInfo && res.data) settingsData.clinicInfo.lineSummaryTime = res.data.time;
+        toast('success', res.message || 'ตั้งเวลาแล้ว'); render();
       });
+    });
   }
 
   function refreshMaster() {
@@ -8546,7 +8612,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       return;
     }
     // จัดยา-เบิกยา: a line's name/qty changes its unit + ราคาขาย caption — patched in place, no render.
-    if (state.modal && /(^|\.)category$/.test(bindPath) && el && el.tagName === 'SELECT') { render(); return; } // + สร้างหมวดหมู่ใหม่ box
+    if (state.modal && /(^|\.)(category|productGroup)$/.test(bindPath) && el && el.tagName === 'SELECT') { render(); return; } // + สร้างหมวดหมู่ / Product group ใหม่ box
     if (state.modal && state.modal.type === 'payment') {
       if (/^payments\.\d+\.amount$/.test(bindPath)) { updatePayRemainder(); return; }
       if (/^payments\.\d+\.kind$/.test(bindPath) || bindPath === 'status') { render(); return; } // shows the เซลล์ / ระบุ field
@@ -8695,14 +8761,15 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
         if (stockPick[1] === 'medicineItems') {
           var wasBig = stockLine.unitMode === 'big';
           if (wasBig) { setMedicineUnitMode(stockLine, 'small', state.draft.salesId); } // another ยา: back to หน่วยย่อย (its own จำนวนชิ้น)
-          if (stockItem && !stockLine._priceTyped) { var px = salesPriceFor(stockItem, state.draft.salesId, stockLine.qtyDispensed); stockLine.unitPrice = px == null ? '' : px; }
+          if (stockItem && !stockLine._priceTyped) priceMedicineLine(stockLine, state.draft.salesId); // tier with its Product group's lines
           recalcDispenseLine(stockLine);
-          if (wasBig) { render(); return; } // the จำนวน box goes back to หน่วยเล็ก
+          if (wasBig) { repriceGroupedLines(-1, true); render(); return; } // the จำนวน box goes back to หน่วยเล็ก
           var unitBox = document.getElementById('medUnit' + stockPick[2]);
           if (unitBox) unitBox.innerHTML = medicineUnitSelect(stockLine, Number(stockPick[2])); // หน่วยเล็ก / หน่วยใหญ่ of the picked ยา
           patchDispenseRow(Number(stockPick[2])); // refreshes the name caption
           var priceEl = document.querySelector('[data-bind="medicineItems.' + stockPick[2] + '.unitPrice"]');
           if (priceEl) priceEl.value = stockLine.unitPrice;
+          repriceGroupedLines(Number(stockPick[2])); // a ยา joining / leaving a Product group moves the others' tier
           updateRecordPreview();
         }
         if (stockPick[1] === 'messengerItems' && el) el.style.borderColor = stockLine.itemId || !String(val).trim() ? '' : 'var(--red-dark)';
@@ -8712,7 +8779,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var dispense = bindPath.match(DISPENSE_FIELD_RE);
     if (dispense) {
       var dLine = state.draft.medicineItems[Number(dispense[1])];
-      if (dispense[2] === 'unitMode') { setMedicineUnitMode(dLine, val, state.draft.salesId); render(); updateRecordPreview(); return; }
+      if (dispense[2] === 'unitMode') { setMedicineUnitMode(dLine, val, state.draft.salesId); repriceGroupedLines(-1, true); render(); updateRecordPreview(); return; }
       if (dispense[2] === 'unitPrice' || dispense[2] === 'bigUnitPrice') dLine._priceTyped = el.value !== ''; // cleared = back to the เซลล์'s price
       if ((dispense[2] === 'qtyDispensed' || dispense[2] === 'qtyBig') && !dLine._priceTyped && dLine.itemId && !dLine.other) {
         priceMedicineLine(dLine, state.draft.salesId);
@@ -8720,6 +8787,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
         var tierEl = document.querySelector('[data-bind="medicineItems.' + dispense[1] + '.' + pxKey + '"]');
         if (tierEl) tierEl.value = dLine[pxKey];
       }
+      if (dispense[2] === 'qtyDispensed' || dispense[2] === 'qtyBig') repriceGroupedLines(Number(dispense[1])); // the group's total moved
       recalcDispenseLine(dLine);
       patchDispenseRow(Number(dispense[1]));
       updateRecordPreview();

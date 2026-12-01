@@ -67,7 +67,7 @@
  *                  — รายการหัตถการ picked by the record modal (ProcedureJSON).
  *   MedDeposits / MedWithdrawals — ยาฝาก lots and จัดยา-เบิกยา lines, see
  *                  CONFIG.HEADERS.
- *   Categories     CategoryID, Type, Name, SortOrder      (Type: treatment (หัตถการ)|stock|expense)
+ *   Categories     CategoryID, Type, Name, SortOrder      (Type: treatment (หัตถการ)|stock|expense|productGroup)
  *   Staff          StaffID, Name, Role, Username, PasswordHash, PasswordSalt,
  *                  LineID, Level, Active, CreatedAt — LineID (round 20) is
  *                  what the LINE webhook chat commands authorize against,
@@ -305,7 +305,10 @@ var CONFIG = {
       // หน่วยใหญ่ (e.g. กล่อง): BigUnit name, PackSize = how many Unit (หน่วยย่อย) in one, its own ราคาทุน and ราคาขาย tiers (by box count). Qty stays in Unit.
       'BigUnit', 'PackSize', 'BigCostPrice', 'BigPrice1', 'BigPrice3', 'BigPrice5', 'BigPrice10', 'BigPrice20', 'BigPrice50',
       // BigMinQty: จำนวนสต๊อกขั้นต่ำ counted in หน่วยใหญ่ (ใกล้หมด uses the larger of it × PackSize and MinQty)
-      'BigMinQty'],
+      'BigMinQty',
+      // ProductGroup: name of a Categories row of Type 'productGroup' (blank = none). Lines of one document whose items
+      // share a Product group are priced at the ราคาขาย tier of their combined quantity (groupTierQty_).
+      'ProductGroup'],
     // SaleGroups (ARICH): the Sale groups a Sales row can belong to (Status
     // 'active' | 'inactive'). Sales.GroupID points here by id, never by name.
     SaleGroups: ['GroupID', 'Name', 'Status', 'CreatedAt', 'UpdatedAt'],
@@ -417,7 +420,9 @@ var CONFIG = {
     // PUBLIC_URL (default: the GitHub Pages wrapper, STOCK_PAGE_BASE_URL_; 'off' = APP_URL / this deployment's /exec instead).
     STOCK_LINK_SECRET: 'STOCK_LINK_SECRET',
     PUBLIC_URL: 'PUBLIC_URL',
-    APP_URL: 'APP_URL'
+    APP_URL: 'APP_URL',
+    // When the daily auto-send last went out (yyyy-MM-dd HH:mm:ss): its ปรับสต๊อกคลีนิค card lists the adjustments since then.
+    LINE_STOCK_ADJ_SENT_AT: 'LINE_STOCK_ADJ_SENT_AT'
   },
   CACHE: {
     MASTER_DATA_KEY: 'MASTER_DATA_V4', // V4: `saleGroups` come from the SaleGroups sheet; sales carry `groupId`
@@ -1021,6 +1026,7 @@ function buildMasterData_() {
   var treatmentCats = categories.filter(function (c) { return c.Type === 'treatment'; });
   var stockCats = categories.filter(function (c) { return c.Type === 'stock'; });
   var expenseCats = categories.filter(function (c) { return c.Type === 'expense'; });
+  var productGroups = categories.filter(function (c) { return c.Type === 'productGroup'; });
   // ClinicSettings is a generic Key/Value store (one row per setting) -> flatten to a single object.
   var settingsRows = getRows_(getSheet_(CONFIG.SHEETS.CLINIC_SETTINGS));
   var clinicInfo = {};
@@ -1034,6 +1040,7 @@ function buildMasterData_() {
     treatmentCategories: treatmentCats.map(function (c) { return { id: c.CategoryID, name: c.Name }; }),
     stockCategories: stockCats.map(function (c) { return { id: c.CategoryID, name: c.Name }; }),
     expenseCategories: expenseCats.map(function (c) { return { id: c.CategoryID, name: c.Name }; }),
+    productGroups: productGroups.map(function (c) { return { id: c.CategoryID, name: c.Name }; }),
     promotions: promoRows.map(function (p) { return { id: p.PromoID, name: p.Name, price: Number(p.Price) || 0, doctorSharePct: Number(p.DoctorSharePct) || 0 }; }),
     procedures: procRows.map(function (p) { return Object.assign({ id: p.ProcID, name: p.Name, category: p.Category || '', price: Number(p.Price) || 0 }, procedureRateOut_(p)); }),
     clinicInfo: clinicInfo
@@ -1082,6 +1089,7 @@ function listAllStockLite(token) {
     var ovrByItem = stockPriceOverridesByItem_();
     var data = rows.map(function (s) {
       var o = { id: s.ItemID, name: s.Name, category: s.Category, unit: s.Unit, qty: Number(s.Qty) || 0, type: stockTypeOf_(s), loc: stockLocOf_(s), prices: STOCK_PRICE_TIERS.map(function (t) { return numOrNull_(s['Price' + t]); }) };
+      if (normName_(s.ProductGroup)) o.productGroup = normName_(s.ProductGroup);
       var pack = packSizeOf_(s);
       if (pack) { o.bigUnit = String(s.BigUnit || '').trim(); o.packSize = pack; o.bigPrices = bigPricesOf_(s); }
       // ovr: {'g:<GroupID>': [6 tiers], 'a:<SalesID>': [6 tiers]} — the client picks agent's row, else group's row, else standard (resolveItemPrices_)
@@ -1638,6 +1646,9 @@ function deleteProcedure(token, id) {
 }
 
 /** type: 'treatment' | 'stock' | 'expense' */
+/** Categories.Type values. productGroup = Product group (ยาในกลุ่มเดียวกันรวมจำนวนตอนคิดราคาขั้นบันได). */
+var CATEGORY_TYPES = ['treatment', 'stock', 'expense', 'productGroup'];
+
 function listCategories(token, type) {
   return safeCall_(function () {
     requireAuth_(token, 'staff');
@@ -1654,7 +1665,8 @@ function saveCategory(token, cat) {
   return safeCall_(function () {
     var session = requireAuth_(token, 'admin');
     requireFields_(cat, { name: 'ชื่อหมวดหมู่', type: 'ประเภท' });
-    if (['treatment', 'stock', 'expense'].indexOf(cat.type) === -1) throw ValidationError_('ประเภทหมวดหมู่ไม่ถูกต้อง');
+    if (CATEGORY_TYPES.indexOf(cat.type) === -1) throw ValidationError_('ประเภทหมวดหมู่ไม่ถูกต้อง');
+    cat.name = normName_(cat.name);
     var sheet = getSheet_(CONFIG.SHEETS.CATEGORIES);
     var isNew = !cat.id;
     var obj = {
@@ -1680,8 +1692,8 @@ function saveCategory(token, cat) {
 function ensureCategory(token, type, name) {
   return safeCall_(function () {
     var session = requireAuth_(token, 'staff');
-    if (['treatment', 'stock', 'expense'].indexOf(type) === -1) throw ValidationError_('ประเภทหมวดหมู่ไม่ถูกต้อง');
-    name = String(name || '').trim();
+    if (CATEGORY_TYPES.indexOf(type) === -1) throw ValidationError_('ประเภทหมวดหมู่ไม่ถูกต้อง');
+    name = normName_(name);
     if (!name) throw ValidationError_('กรุณาระบุชื่อหมวดหมู่ใหม่');
     var lock = LockService.getScriptLock();
     lock.waitLock(30000);
@@ -2216,6 +2228,26 @@ function unitPriceForQty_(prices, qty) {
   return p ? p.price : null;
 }
 
+/**
+ * Product group: the quantity a line's ราคาขาย tier is picked by. Lines of one document whose Stock items share a
+ * ProductGroup (and the same unit: หน่วยย่อย lines with หน่วยย่อย, หน่วยใหญ่ lines with หน่วยใหญ่) count together —
+ * 2 + 3 of two ยา in one group price both at the 5 tier. Each line still uses its own item's price table.
+ * qtyOf(line, isBig) gives a line's own quantity (หน่วยใหญ่ lines: box count). Returns tierQty(itemId, isBig, ownQty).
+ */
+function groupTierQty_(lines, stockById, qtyOf) {
+  var keyOf = function (itemId, big) {
+    var g = stockById[itemId] ? normName_(stockById[itemId].ProductGroup).toLowerCase() : '';
+    return g ? g + (big ? '|big' : '|small') : '';
+  };
+  var sums = {};
+  (lines || []).forEach(function (l) {
+    if (!l || l.other || !l.itemId) return;
+    var big = l.unitMode === 'big', k = keyOf(l.itemId, big);
+    if (k) sums[k] = round2_((sums[k] || 0) + (Number(qtyOf(l, big)) || 0));
+  });
+  return function (itemId, big, own) { var k = keyOf(itemId, big); return k && sums[k] != null ? sums[k] : own; };
+}
+
 /** The Sales row's {salesId, groupId} for resolveItemPrices_. */
 function salesWho_(salesRow) {
   return salesRow ? { salesId: salesRow.SalesID, groupId: salesRow.GroupID || '' } : {};
@@ -2268,7 +2300,8 @@ function mapStockOut_(s, latestLog, showCost) {
     prices: STOCK_PRICE_TIERS.map(function (t) { return numOrNull_(s['Price' + t]); }),
     latestDate: latestLog ? dateStr_(latestLog.Date) : null,
     latestQtyRemaining: latestLog ? (Number(latestLog.QtyRemaining) || 0) : null,
-    bigUnit: String(s.BigUnit || '').trim(), packSize: numOrNull_(s.PackSize), bigPrices: bigPricesOf_(s)
+    bigUnit: String(s.BigUnit || '').trim(), packSize: numOrNull_(s.PackSize), bigPrices: bigPricesOf_(s),
+    productGroup: normName_(s.ProductGroup)
   };
   if (showCost) { out.costPrice = numOrNull_(s.CostPrice); out.bigCostPrice = numOrNull_(s.BigCostPrice); }
   return out;
@@ -2301,7 +2334,7 @@ function stockLogRow_(session, logId, date, item, kind, qtyIn, qtyOut, qtyRemain
 
 /**
  * item: {id?, type, name, category, unit, minQty, costPrice, prices:[6], qty,
- *   bigUnit, packSize, bigCostPrice, bigPrices:[6], bigMinQty, qtyBig} (หน่วยใหญ่: name, หน่วยย่อย per one, its ราคาทุน / ราคาขาย).
+ *   bigUnit, packSize, bigCostPrice, bigPrices:[6], bigMinQty, qtyBig, productGroup} (หน่วยใหญ่: name, หน่วยย่อย per one, its ราคาทุน / ราคาขาย).
  * `qty` is only used when creating an item (written as a ยอดยกมา StockLog
  * entry); an existing item's quantity only changes through StockLog writes
  * (adjustStock / saveStockUpdate / importStockCsv), never through this form.
@@ -2310,7 +2343,7 @@ function saveStockItem(token, item) {
   return safeCall_(function () {
     var session = requireAuth_(token, 'admin');
     // spaces typed around (or doubled inside) a name / หมวด / หน่วย would keep the item from being found by its name
-    ['name', 'category', 'unit', 'bigUnit'].forEach(function (k) { if (item && item[k] != null) item[k] = normName_(item[k]); });
+    ['name', 'category', 'unit', 'bigUnit', 'productGroup'].forEach(function (k) { if (item && item[k] != null) item[k] = normName_(item[k]); });
     requireFields_(item, { name: 'ชื่อสินค้า', category: 'หมวดหมู่', unit: 'หน่วยนับ' });
     var isAdmin = session.level === 'admin';
     var prices = Array.isArray(item.prices) ? item.prices : [];
@@ -2341,6 +2374,7 @@ function saveStockItem(token, item) {
       STOCK_PRICE_TIERS.forEach(function (t, i) { obj['Price' + t] = optionalNumber_(prices[i], 'ราคาขาย ' + t + ' ชิ้น'); });
       applyBigUnit_(obj, item, bigPrices, isAdmin ? null : (existing || {}), '');
       obj.BigMinQty = obj.BigUnit ? optionalNumber_(item.bigMinQty, 'จำนวนสต๊อกขั้นต่ำหน่วยใหญ่') : '';
+      if ('productGroup' in item) obj.ProductGroup = item.productGroup || '';
       if (initialBig > 0) { // ยอดยกมา typed in หน่วยใหญ่: Stock counts หน่วยย่อย
         if (!obj.BigUnit || !(Number(obj.PackSize) > 0)) throw ValidationError_('กรุณาระบุหน่วยใหญ่และจำนวนหน่วยย่อยต่อหน่วยใหญ่');
         initialQty = round2_(initialQty + initialBig * Number(obj.PackSize));
@@ -2486,7 +2520,6 @@ function adjustStock(token, payload) {
     if (['in', 'out', 'set'].indexOf(payload.kind) === -1) throw ValidationError_('ประเภทการปรับไม่ถูกต้อง');
     var qty = requireNumber_(payload.qty, 'จำนวน', { min: 0 });
 
-    var notice = null;
     var lock = LockService.getScriptLock();
     lock.waitLock(30000);
     try {
@@ -2506,12 +2539,10 @@ function adjustStock(token, payload) {
       resyncStockQtyFromLog_(item.ItemID);
       writeAudit_(session, 'ADJUST', 'StockLog', logId, item.Name + ' ' + payload.kind + ' ' + qty);
       invalidateStockLiteCache_();
-      var kindTh = { 'in': 'รับเข้า', out: 'เบิกออก', set: 'ปรับยอดคงเหลือ (นับจริง)' }[payload.kind];
-      notice = { title: 'ปรับสต๊อกคลีนิค · ' + kindTh, sub: payload.note || '', date: payload.date, by: session, moves: [stockMove_(item, current, remaining)] };
+      // LINE: not pushed now — the day's ปรับสต๊อกคลีนิค go out with the สรุปยอดประจำวัน (stockAdjustInfo_)
       return { ok: true, data: { logId: logId, qtyRemaining: remaining } };
     } finally {
       lock.releaseLock();
-      if (notice) notifyStockChange_(notice);
     }
   });
 }
@@ -2573,6 +2604,7 @@ function importStockCsv(token, payload) {
         costPrice: isAdmin ? optionalNumber_(r.costPrice, 'ราคาทุน' + line) : '',
         prices: STOCK_PRICE_TIERS.map(function (t, k) { return optionalNumber_(prices[k], 'ราคาขาย ' + t + ' ชิ้น' + line); }),
         bigUnit: normName_(r.bigUnit),
+        productGroup: normName_(r.productGroup),
         packSize: optionalNumber_(r.packSize, 'จำนวนชิ้นต่อหน่วยใหญ่' + line),
         bigCostPrice: isAdmin ? optionalNumber_(r.bigCostPrice, 'ราคาทุนหน่วยใหญ่' + line) : '',
         bigPrices: STOCK_PRICE_TIERS.map(function (t, k) { return optionalNumber_((Array.isArray(r.bigPrices) ? r.bigPrices : [])[k], 'ราคาขายหน่วยใหญ่ ' + t + line); })
@@ -2613,6 +2645,7 @@ function importStockCsv(token, payload) {
         if (r.costPrice !== '') row.CostPrice = r.costPrice;
         STOCK_PRICE_TIERS.forEach(function (t, k) { if (r.prices[k] !== '') row['Price' + t] = r.prices[k]; });
         if (r.bigUnit) row.BigUnit = r.bigUnit;
+        if (r.productGroup) row.ProductGroup = r.productGroup;
         if (r.packSize !== '') row.PackSize = r.packSize || '';
         if (r.bigCostPrice !== '') row.BigCostPrice = r.bigCostPrice;
         STOCK_PRICE_TIERS.forEach(function (t, k) { if (r.bigPrices[k] !== '') row['BigPrice' + t] = r.bigPrices[k]; });
@@ -2663,18 +2696,28 @@ function importStockCsv(token, payload) {
       // Add any หมวดหมู่ the file used that isn't a stock category yet.
       var catSheet = getSheet_(CONFIG.SHEETS.CATEGORIES);
       var knownCats = {};
-      getRows_(catSheet).forEach(function (c) { if (c.Type === 'stock') knownCats[c.Name] = true; });
-      var newCats = [];
-      clean.forEach(function (r) { if (r.category && !knownCats[r.category]) { knownCats[r.category] = true; newCats.push(r.category); } });
+      var knownGroups = {};
+      getRows_(catSheet).forEach(function (c) {
+        if (c.Type === 'stock') knownCats[c.Name] = true;
+        if (c.Type === 'productGroup') knownGroups[normName_(c.Name).toLowerCase()] = true;
+      });
+      var newCats = [], newGroups = [];
+      clean.forEach(function (r) {
+        if (r.category && !knownCats[r.category]) { knownCats[r.category] = true; newCats.push(r.category); }
+        if (r.productGroup && !knownGroups[r.productGroup.toLowerCase()]) { knownGroups[r.productGroup.toLowerCase()] = true; newGroups.push(r.productGroup); }
+      });
       newCats.forEach(function (name) {
         appendRow_(catSheet, CONFIG.HEADERS.Categories, { CategoryID: 'C' + nextSeq_('CATEGORY', 3), Type: 'stock', Name: name, SortOrder: 0 });
       });
-      if (newCats.length) invalidateMasterCache_();
+      newGroups.forEach(function (name) { // Product group the file named that isn't in ตั้งค่า > หมวดหมู่ yet
+        appendRow_(catSheet, CONFIG.HEADERS.Categories, { CategoryID: 'C' + nextSeq_('CATEGORY', 3), Type: 'productGroup', Name: name, SortOrder: 0 });
+      });
+      if (newCats.length || newGroups.length) invalidateMasterCache_();
 
       writeAudit_(session, 'IMPORT', 'Stock', '', type + ': +' + created.length + ' / ~' + updated + ' / log ' + logs.length);
       bumpDashboardCacheVersion_(); // ราคาขาย feeds รายได้ยา / ต้นทุนยา on the dashboard
       invalidateStockLiteCache_();
-      return { ok: true, data: { created: created.length, updated: updated, logged: logs.length, newCategories: newCats } };
+      return { ok: true, data: { created: created.length, updated: updated, logged: logs.length, newCategories: newCats.concat(newGroups) } };
     } finally {
       lock.releaseLock();
     }
@@ -2708,13 +2751,11 @@ function saveStockUpdate(token, payload) {
       requireNumber_(it.qtyRemaining, 'จำนวนคงเหลือ (บรรทัดที่ ' + (i + 1) + ')', { min: 0 });
     });
 
-    var notice = null;
     var lock = LockService.getScriptLock();
     lock.waitLock(30000);
     try {
       var logSheet = getSheet_(CONFIG.SHEETS.STOCK_LOG);
-      var createdIds = [], before = {}, order = [];
-      items.forEach(function (it) { if (!(it.itemId in before)) { before[it.itemId] = Number(stockById[it.itemId].Qty) || 0; order.push(it.itemId); } });
+      var createdIds = [];
       items.forEach(function (it) {
         var logId = 'SL' + nextSeq_('STOCKLOG', 5);
         var item = stockById[it.itemId];
@@ -2730,16 +2771,10 @@ function saveStockUpdate(token, payload) {
       Object.keys(touchedIds).forEach(resyncStockQtyFromLog_);
       writeAudit_(session, 'CREATE', 'StockLog', createdIds.join(','), payload.date + ' x' + items.length + ' รายการ');
       invalidateStockLiteCache_();
-      // LINE: only the items whose คงเหลือ actually changed (after the resync, which follows the latest-dated log)
-      var nowById = {};
-      getRows_(stockSheet).forEach(function (r) { nowById[r.ItemID] = r; });
-      var moves = order.filter(function (id) { return nowById[id] && round2_(Number(nowById[id].Qty) || 0) !== round2_(before[id]); })
-        .map(function (id) { return stockMove_(nowById[id], before[id], Number(nowById[id].Qty) || 0); });
-      notice = { title: 'ปรับสต๊อกคลีนิค', sub: String(payload.note || '').trim(), date: payload.date, by: session, moves: moves };
+      // LINE: not pushed now — the day's ปรับสต๊อกคลีนิค go out with the สรุปยอดประจำวัน (stockAdjustInfo_)
       return { ok: true, data: { logIds: createdIds } };
     } finally {
       lock.releaseLock();
-      if (notice) notifyStockChange_(notice);
     }
   });
 }
@@ -3563,6 +3598,7 @@ function sumLineItems_(items, useFlag, fieldLabel) {
 function medicineLines_(record, ctx) {
   var out = { items: [], total: 0, cost: 0 };
   if (!record.useMedicine || !Array.isArray(record.medicineItems)) return out;
+  var tierQty = groupTierQty_(record.medicineItems, ctx.stockById, function (l, big) { return big ? l.qtyBig : l.qtyDispensed; });
   record.medicineItems.forEach(function (it, i) {
     if (!it || (!String(it.name || '').trim() && !it.itemId)) return;
     var line = ' (ยาเบิกเพิ่ม บรรทัดที่ ' + (i + 1) + ')';
@@ -3588,7 +3624,7 @@ function medicineLines_(record, ctx) {
     var stockRow = ctx.stockById[it.itemId];
     // A line saved before its stock closed names the old stock; the item now sits in the stock it was moved to.
     if (it.loc && String(it.loc).toUpperCase() !== stockLocOf_(stockRow) && isStockLocOpen_(it.loc)) throw ValidationError_('ยาที่เลือกไม่อยู่ใน Stock ' + it.loc + line);
-    if (it.unitMode === 'big') { out.items.push(bigMedicineLine_(it, stockRow, ctx, line)); return; }
+    if (it.unitMode === 'big') { out.items.push(bigMedicineLine_(it, stockRow, ctx, line, tierQty)); return; }
     if (oldLine && oldLine.unitMode === 'big') oldLine = null; // switched back to หน่วยย่อย: price afresh
     var old = (ctx.oldLines || []).filter(function (l) { return l.itemId === it.itemId && l.unitCost != null && l.unitMode !== 'big'; })[0];
     var o = {
@@ -3603,7 +3639,7 @@ function medicineLines_(record, ctx) {
     // rewrite history: the เซลล์'s own table (agent / group / standard) when the
     // price is what that table gives for this quantity, else 'manual'.
     var table = resolveItemPrices_(stockRow, ((ctx.overridesByItem || {})[it.itemId]) || [], salesWho_(ctx.sales));
-    var pick = pickTier_(table.prices, o.qtyDispensed);
+    var pick = pickTier_(table.prices, tierQty(it.itemId, false, o.qtyDispensed));
     if (oldLine && Number(oldLine.unitPrice) === unitPrice) { // unchanged from what was saved: keep how it was priced
       o.priceSource = oldLine.priceSource; o.priceRefId = oldLine.priceRefId || ''; o.tier = oldLine.tier == null ? null : oldLine.tier;
     } else if (pick && pick.price === unitPrice) {
@@ -3630,9 +3666,9 @@ function medicineLines_(record, ctx) {
  * unitCost / salePrice are per หน่วยย่อย (the box figure ÷ packSize), so qty × price still gives the
  * box totals. qtyUsed / ฝาก are หน่วยย่อย. packSize (and bigUnit) is kept from the saved line, so a
  * later change to the item's จำนวนชิ้น does not change this record. The ราคาขาย tier is picked by box
- * count from the เซลล์'s หน่วยใหญ่ table (agent / group / standard).
+ * count (with the other หน่วยใหญ่ lines of its Product group: tierQty) from the เซลล์'s หน่วยใหญ่ table (agent / group / standard).
  */
-function bigMedicineLine_(it, stockRow, ctx, line) {
+function bigMedicineLine_(it, stockRow, ctx, line, tierQty) {
   var oldBig = (ctx.oldLines || []).filter(function (l) { return l.itemId === it.itemId && l.unitMode === 'big'; })[0];
   var pack = oldBig && Number(oldBig.packSize) > 0 ? Number(oldBig.packSize) : packSizeOf_(stockRow);
   if (!pack) throw ValidationError_('ยานี้ยังไม่ได้ตั้งหน่วยใหญ่ / จำนวนชิ้นต่อหน่วยใหญ่' + line);
@@ -3650,7 +3686,7 @@ function bigMedicineLine_(it, stockRow, ctx, line) {
   o.unitPrice = bigUnitPrice / pack;
   o.amount = round2_(qtyBig * bigUnitPrice);
   var table = resolveItemPrices_(stockRow, ((ctx.overridesByItem || {})[it.itemId]) || [], salesWho_(ctx.sales));
-  var pick = pickTier_(table.bigPrices, qtyBig);
+  var pick = pickTier_(table.bigPrices, tierQty ? tierQty(it.itemId, true, qtyBig) : qtyBig);
   var same = oldBig && oldBig.priceSource && Number(oldBig.bigUnitPrice) === bigUnitPrice;
   if (same) { o.priceSource = oldBig.priceSource; o.priceRefId = oldBig.priceRefId || ''; o.tier = oldBig.tier == null ? null : oldBig.tier; }
   else if (pick && pick.price === bigUnitPrice) { o.priceSource = table.source; o.priceRefId = table.refId; o.tier = pick.tier; }
@@ -3816,6 +3852,7 @@ function shipLines_(record, ctx) {
   if (!record.useShip || !Array.isArray(record.shipItems)) return [];
   var oldById = {}, used = {}, seq = 0;
   (ctx.oldLines || []).forEach(function (l) { if (l.lineId) { oldById[l.lineId] = l; var n = Number(String(l.lineId).split('-S')[1]) || 0; if (n > seq) seq = n; } });
+  var tierQty = groupTierQty_(record.shipItems, ctx.stockById, function (l, big) { return big ? l.qtyBig : ('qtyIn' in l ? l.qtyIn : l.qty); });
   return record.shipItems.filter(function (it) { return it && (it.itemId || String(it.name || '').trim()); }).map(function (it, i) {
     var line = ' (จัดยารอส่ง บรรทัดที่ ' + (i + 1) + ')';
     var st = ctx.stockById[it.itemId];
@@ -3838,11 +3875,11 @@ function shipLines_(record, ctx) {
     var table = resolveItemPrices_(st, ((ctx.overridesByItem || {})[it.itemId]) || [], salesWho_(ctx.sales));
     var cost = Number(st.CostPrice) || 0, sale;
     if (big) { // tier by box count from the หน่วยใหญ่ table
-      var bigPick = pickTier_(table.bigPrices, big.qtyBig), bigCost = numOrNull_(st.BigCostPrice);
+      var bigPick = pickTier_(table.bigPrices, tierQty(it.itemId, true, big.qtyBig)), bigCost = numOrNull_(st.BigCostPrice);
       if (bigCost != null) cost = bigCost / big.packSize;
       sale = bigPick ? bigPick.price / big.packSize : null;
     } else {
-      var pick = pickTier_(table.prices, qty);
+      var pick = pickTier_(table.prices, tierQty(it.itemId, false, qty));
       sale = pick ? pick.price : null;
     }
     var o = {
@@ -5197,6 +5234,7 @@ function saveMedWithdrawal(token, payload) {
       var ovrByItem = stockPriceOverridesByItem_(), who = salesWho_(sales);
       var patientName = (patient.FirstName + ' ' + patient.LastName).trim();
       var take = {};
+      var tierQty = groupTierQty_(lines, stockById, function (l) { return l.qty; }); // Product group: tier by the group's total
       var rows = lines.map(function (l, i) {
         var line = ' (บรรทัดที่ ' + (i + 1) + ')';
         var item = stockById[l.itemId];
@@ -5207,12 +5245,12 @@ function saveMedWithdrawal(token, payload) {
         var cost = Number(item.CostPrice) || 0;
         // ราคาขาย of this เซลล์ (Sale agent > Sale group > Standard, tier by qty) — for รายงานรายเซลล์'s ส่วนต่าง.
         var table = resolveItemPrices_(item, ovrByItem[item.ItemID], who);
-        var price = unitPriceForQty_(table.prices, qty);
+        var price = unitPriceForQty_(table.prices, tierQty(item.ItemID, false, qty));
         var big = {};
         if (l.unitMode === 'big') { // หน่วยใหญ่: tier by box count from the big table; stock, cost and price per หน่วยย่อย
           var pack = packSizeOf_(item);
           if (!pack) throw ValidationError_('ยานี้ยังไม่ได้ตั้งหน่วยใหญ่ / จำนวนชิ้นต่อหน่วยใหญ่' + line);
-          var bigPrice = unitPriceForQty_(table.bigPrices, qty), bigCost = numOrNull_(item.BigCostPrice);
+          var bigPrice = unitPriceForQty_(table.bigPrices, tierQty(item.ItemID, true, qty)), bigCost = numOrNull_(item.BigCostPrice);
           big = { UnitMode: 'big', QtyBig: qty, BigUnit: String(item.BigUnit || '').trim(), PackSize: pack };
           qty = round2_(qty * pack);
           cost = bigCost != null ? bigCost / pack : cost;
@@ -7330,8 +7368,16 @@ function sendLineDailySummary(token, dateStr) {
     var summary = computeDailySummaryDetail_(date);
     var clinicName = getClinicName_();
     var message = buildLineSummaryMessage_(summary, clinicName);
-    var messages = [message];
-    try { messages.push(buildLowStockMessage_(lowStockItems_(), clinicName, stockLinkSafe_())); } catch (e) { console.error('low-stock message: ' + e); } // the summary still goes
+    var messages = [message], parts = ['สรุปยอดประจำวัน'];
+    // ปรับสต๊อกคลีนิค: the auto-send lists what was adjusted since it last went out (none yet: since this morning);
+    // the button lists what was adjusted on that date.
+    var until = nowStr_();
+    var adj = null;
+    try {
+      adj = session ? stockAdjustInfo_({ day: date }) : stockAdjustInfo_({ since: props.getProperty(CONFIG.PROPS.LINE_STOCK_ADJ_SENT_AT) || date + ' 00:00:00', until: until, day: date });
+      if (adj.moves.length) { messages.push(buildStockChangeMessage_(adj, clinicName)); parts.push('ปรับสต๊อกคลีนิค'); }
+    } catch (e) { console.error('stock-adjust message: ' + e); } // the summary still goes
+    try { messages.push(buildLowStockMessage_(lowStockItems_(), clinicName, stockLinkSafe_())); parts.push('สต๊อกคลีนิคใกล้หมด'); } catch (e) { console.error('low-stock message: ' + e); }
 
     // LINE's multicast endpoint accepts up to 500 user ids in a single
     // call, so N registered admins costs 1 API call, not N pushes.
@@ -7342,10 +7388,11 @@ function sendLineDailySummary(token, dateStr) {
       muteHttpExceptions: true
     });
     if (resp.getResponseCode() >= 300) throw new Error('ส่งข้อความ LINE ไม่สำเร็จ: ' + resp.getContentText());
+    if (!session && adj) props.setProperty(CONFIG.PROPS.LINE_STOCK_ADJ_SENT_AT, until); // next auto-send starts here
     writeAudit_(session, 'LINE_PUSH', 'Summary', date, 'to ' + targetIds.length + ' admin(s): ' + targetNames.join(', '));
     return {
       ok: true,
-      message: 'ส่งสรุปยอดประจำวัน' + (messages.length > 1 ? ' และสต๊อกคลีนิคใกล้หมด' : '') + 'ไปยัง LINE เรียบร้อยแล้ว (' + targetIds.length + ' คน: ' + targetNames.join(', ') + ')',
+      message: 'ส่ง' + parts.slice(0, -1).join(', ') + (parts.length > 1 ? ' และ' : '') + parts[parts.length - 1] + 'ไปยัง LINE เรียบร้อยแล้ว (' + targetIds.length + ' คน: ' + targetNames.join(', ') + ')',
       recipientCount: targetIds.length,
       recipientNames: targetNames
     };
@@ -7638,6 +7685,40 @@ function buildStockChangeMessage_(info, clinicName) {
       body: { type: 'box', layout: 'vertical', paddingAll: '16px', contents: body } }
   };
 }
+/** A StockLog cell (CreatedAt) as 'yyyy-MM-dd HH:mm:ss' — the sheet may hand it back as a Date. */
+function stampOf_(v) {
+  if (!v) return '';
+  return isDate_(v) ? Utilities.formatDate(v, Session.getScriptTimeZone() || 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss') : String(v);
+}
+/**
+ * ปรับสต๊อกคลีนิค for the daily LINE push: the ปรับสต๊อก (รับเข้า / เบิกออก / นับจริง) and อัพเดตสต๊อก entries saved
+ * {since < CreatedAt <= until}, or saved on {day}. One move per item — คงเหลือ before its first entry, after its last —
+ * items back where they started left out. Returns the info buildStockChangeMessage_ takes.
+ */
+function stockAdjustInfo_(o) {
+  var kinds = { 'in': 1, out: 1, set: 1, update: 1 };
+  var stockById = {};
+  getRows_(getSheet_(CONFIG.SHEETS.STOCK)).forEach(function (r) { stockById[r.ItemID] = r; });
+  var byItem = {}, order = [], who = {};
+  getRows_(getSheet_(CONFIG.SHEETS.STOCK_LOG)).forEach(function (l) {
+    if (!kinds[l.Kind]) return;
+    var at = stampOf_(l.CreatedAt);
+    if (o.since != null ? !(at > o.since && at <= o.until) : at.slice(0, 10) !== o.day) return;
+    var rem = Number(l.QtyRemaining) || 0;
+    if (!byItem[l.ItemID]) { byItem[l.ItemID] = { before: rem - (Number(l.QtyIn) || 0) + (Number(l.QtyOut) || 0), name: l.ItemName }; order.push(l.ItemID); }
+    byItem[l.ItemID].after = rem;
+    if (l.CreatedBy) who[l.CreatedBy] = true;
+  });
+  var names = {};
+  getRows_(getSheet_(CONFIG.SHEETS.STAFF)).forEach(function (s) { names[s.Username] = s.Name; });
+  var moves = order.filter(function (id) { return round2_(byItem[id].after) !== round2_(byItem[id].before); }).map(function (id) {
+    var st = stockById[id] || { ItemID: id, Name: byItem[id].name, Unit: '', StockType: 'supply' };
+    return stockMove_(st, byItem[id].before, byItem[id].after);
+  });
+  var by = Object.keys(who).map(function (u) { return names[u] || u; }).join(', ');
+  return { title: 'ปรับสต๊อกคลีนิค', sub: 'สรุปทั้งวัน', date: o.day, by: by ? { name: by } : null, moves: moves };
+}
+
 /** After a stock save: tell the LINE recipients what changed. No-op without LINE set up; never throws. */
 function notifyStockChange_(info) {
   try {
@@ -7646,20 +7727,37 @@ function notifyStockChange_(info) {
   } catch (e) { console.error('notifyStockChange_: ' + e); }
 }
 
+/** A ClinicSettings time cell as 'HH:MM' (a Sheet may turn '20:30' into a Date). */
+function stampTime_(v) { return isDate_(v) ? Utilities.formatDate(v, Session.getScriptTimeZone() || 'Asia/Bangkok', 'HH:mm') : String(v); }
+
 /** Wrapper with no params, for use as a time-based trigger handler. */
 function sendLineDailySummaryTrigger_() {
   sendLineDailySummary(null, todayStr_());
 }
 
-/** Admin utility: install/replace a daily time-based trigger that sends the summary automatically. */
-function installDailyLineSummaryTrigger(token, hour) {
+/**
+ * Admin utility: install/replace the daily trigger that sends the summary automatically, at `time` ('HH:MM'; an hour
+ * number still works). Google runs it near that minute (within about 15 minutes). The time is kept in ClinicSettings
+ * (lineSummaryTime) so the settings page can show it.
+ */
+function installDailyLineSummaryTrigger(token, time) {
   return safeCall_(function () {
-    requireAuth_(token, 'admin');
+    var session = requireAuth_(token, 'admin');
+    var m = String(time == null || time === '' ? '20:00' : time).trim().match(/^(\d{1,2})(?::(\d{2}))?$/);
+    var h = m ? Number(m[1]) : NaN, min = m && m[2] ? Number(m[2]) : 0;
+    if (!m || h > 23 || min > 59) throw ValidationError_('กรุณาระบุเวลาเป็น ชั่วโมง:นาที เช่น 20:30');
+    var hhmm = (h < 10 ? '0' : '') + h + ':' + (min < 10 ? '0' : '') + min;
     ScriptApp.getProjectTriggers().forEach(function (t) {
       if (t.getHandlerFunction() === 'sendLineDailySummaryTrigger_') ScriptApp.deleteTrigger(t);
     });
-    ScriptApp.newTrigger('sendLineDailySummaryTrigger_').timeBased().atHour(hour || 20).everyDays(1).create();
-    return { ok: true, message: 'ตั้งเวลาส่งสรุปยอด LINE อัตโนมัติทุกวัน เวลา ' + (hour || 20) + ':00 แล้ว' };
+    ScriptApp.newTrigger('sendLineDailySummaryTrigger_').timeBased().atHour(h).nearMinute(min).everyDays(1).create();
+    var sheet = getSheet_(CONFIG.SHEETS.CLINIC_SETTINGS);
+    var row = getRows_(sheet).filter(function (r) { return r.Key === 'lineSummaryTime'; })[0];
+    if (row) updateRowByIndex_(sheet, CONFIG.HEADERS.ClinicSettings, row._row, { Key: 'lineSummaryTime', Value: hhmm });
+    else appendRow_(sheet, CONFIG.HEADERS.ClinicSettings, { Key: 'lineSummaryTime', Value: hhmm });
+    invalidateMasterCache_();
+    writeAudit_(session, 'UPDATE', 'LineTrigger', '', hhmm);
+    return { ok: true, data: { time: hhmm }, message: 'ตั้งเวลาส่งสรุปยอด LINE อัตโนมัติทุกวัน เวลา ' + hhmm + ' น. แล้ว (Google ส่งคลาดได้ราว 15 นาที)' };
   });
 }
 
@@ -7720,7 +7818,8 @@ function checkLineSetup(token) {
     add('STOCK_LINK_SECRET', 'ok', props.getProperty(CONFIG.PROPS.STOCK_LINK_SECRET) ? 'มีแล้ว (สร้างอัตโนมัติ)' : 'จะสร้างอัตโนมัติตอนสร้างลิงก์ครั้งแรก — ไม่ต้องตั้งเอง');
     try {
       var trig = ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'sendLineDailySummaryTrigger_'; });
-      add('ส่งสรุปอัตโนมัติรายวัน', trig.length ? 'ok' : 'warn', trig.length ? 'ตั้งเวลาไว้แล้ว' : 'ยังไม่ได้ตั้งเวลา (ปุ่ม "ตั้งเวลาส่งอัตโนมัติ" ด้านล่าง)');
+      var at = (getRows_(getSheet_(CONFIG.SHEETS.CLINIC_SETTINGS)).filter(function (r) { return r.Key === 'lineSummaryTime'; })[0] || {}).Value;
+      add('ส่งสรุปอัตโนมัติรายวัน', trig.length ? 'ok' : 'warn', trig.length ? 'ตั้งเวลาไว้แล้ว' + (at ? ' · ทุกวัน เวลา ' + stampTime_(at) + ' น.' : '') : 'ยังไม่ได้ตั้งเวลา (ปุ่ม "ตั้งเวลาส่งอัตโนมัติ" ด้านล่าง)');
     } catch (e) { add('ส่งสรุปอัตโนมัติรายวัน', 'warn', 'อ่านตัวตั้งเวลาไม่ได้: ' + e.message); }
     return { ok: true, data: { checks: checks, ok: checks.every(function (c) { return c.status !== 'error'; }) } };
   });
