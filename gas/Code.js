@@ -920,7 +920,9 @@ function login(username, password) {
     var token = Utilities.getUuid();
     var cache = CacheService.getScriptCache();
     var sessionObj = { staffId: user.StaffID, name: user.Name, level: user.Level, username: user.Username };
-    cache.put(CONFIG.CACHE.SESSION_PREFIX + token, JSON.stringify(sessionObj), CONFIG.CACHE.SESSION_TTL);
+    pruneSessionProps_();
+    saveSessionProp_(token, sessionObj);
+    cache.put(CONFIG.CACHE.SESSION_PREFIX + token, JSON.stringify(Object.assign({ _pt: Date.now() }, sessionObj)), CONFIG.CACHE.SESSION_TTL);
 
     return { ok: true, token: token, user: sessionObj };
   } catch (err) {
@@ -931,6 +933,7 @@ function login(username, password) {
 function logout(token) {
   try {
     CacheService.getScriptCache().remove(CONFIG.CACHE.SESSION_PREFIX + token);
+    if (token) PropertiesService.getScriptProperties().deleteProperty(SESSION_PROP_PREFIX_ + token);
     return { ok: true };
   } catch (err) {
     return { ok: false, message: err.message };
@@ -946,14 +949,62 @@ function requireAuth_(token, level) {
   if (!token) throw new Error('AUTH: กรุณาเข้าสู่ระบบ');
   var cache = CacheService.getScriptCache();
   var raw = cache.get(CONFIG.CACHE.SESSION_PREFIX + token);
-  if (!raw) throw new Error('AUTH: เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่');
-  var session = JSON.parse(raw);
+  var session;
+  if (raw) {
+    session = JSON.parse(raw);
+  } else {
+    // CacheService may drop an entry before its TTL: the session's copy in Script Properties brings it back.
+    session = loadSessionProp_(token);
+    if (!session) throw new Error('AUTH: เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่');
+    session._pt = 0; // its expiry in Properties is renewed just below
+  }
   if (level === 'admin' && session.level !== 'admin') {
     throw new Error('AUTH: การดำเนินการนี้ต้องใช้สิทธิ์ผู้ดูแลระบบ');
   }
-  // sliding expiration
-  cache.put(CONFIG.CACHE.SESSION_PREFIX + token, raw, CONFIG.CACHE.SESSION_TTL);
+  // sliding expiration: the cache entry on every call, the Properties copy at most once an hour (_pt = when it was last
+  // written; a session cached before Properties copies existed has none, so it gets one now)
+  var now = Date.now();
+  if (!(session._pt > now - SESSION_PROP_REFRESH_MS_)) {
+    var plain = Object.assign({}, session); delete plain._pt;
+    saveSessionProp_(token, plain);
+    session._pt = now;
+  }
+  cache.put(CONFIG.CACHE.SESSION_PREFIX + token, JSON.stringify(session), CONFIG.CACHE.SESSION_TTL);
+  delete session._pt;
   return session;
+}
+
+/* ---- Session copies in Script Properties ({ s: session, exp: ms }) — the fallback when the cache loses one.
+ * Written at login and refreshed at most hourly (well inside the Properties quota); expired ones are deleted at login.
+ * ~200 bytes each against the 500 KB store. */
+var SESSION_PROP_PREFIX_ = 'SESS_';
+var SESSION_PROP_REFRESH_MS_ = 3600000;
+function saveSessionProp_(token, session) {
+  try {
+    PropertiesService.getScriptProperties().setProperty(SESSION_PROP_PREFIX_ + token,
+      JSON.stringify({ s: session, exp: Date.now() + CONFIG.CACHE.SESSION_TTL * 1000 }));
+  } catch (e) { console.warn('[saveSessionProp_] ' + e.message); }
+}
+/** The session, or null when there is none or it has expired. */
+function loadSessionProp_(token) {
+  var props = PropertiesService.getScriptProperties();
+  var raw = props.getProperty(SESSION_PROP_PREFIX_ + token);
+  if (!raw) return null;
+  var rec = null;
+  try { rec = JSON.parse(raw); } catch (e) { rec = null; }
+  if (!rec || !rec.s || !(rec.exp > Date.now())) { props.deleteProperty(SESSION_PROP_PREFIX_ + token); return null; }
+  return rec.s;
+}
+function pruneSessionProps_() {
+  try {
+    var props = PropertiesService.getScriptProperties(), all = props.getProperties(), now = Date.now();
+    Object.keys(all).forEach(function (k) {
+      if (k.indexOf(SESSION_PROP_PREFIX_) !== 0) return;
+      var rec = null;
+      try { rec = JSON.parse(all[k]); } catch (e) { rec = null; }
+      if (!rec || !(rec.exp > now)) props.deleteProperty(k);
+    });
+  } catch (e) { console.warn('[pruneSessionProps_] ' + e.message); }
 }
 
 function getCurrentUser(token) {
@@ -1021,6 +1072,52 @@ function resetStaffPassword(token, staffId, row) {
    MASTER CACHE — dropdown / reference data, refreshed on every relevant edit
    ====================================================================== */
 
+/* ---- Big values in CacheService ----
+ * One cache entry holds at most 100 KB, and a list of patients (Thai names) passes that at around a thousand rows —
+ * a single put then fails and every call reads the sheet again without anyone noticing. A big value is stored as
+ * chunks instead: '<key>_h' holds '<stamp>:<count>' and the chunks are '<key>_<stamp>_<i>', so a reader never mixes
+ * chunks of two different writes. A missing head or chunk (expired, evicted, invalidated) reads as a miss. Never
+ * throws: a cache problem only costs a fresh read. */
+var CACHE_CHUNK_CHARS_ = 25000; // Thai is 3 bytes a character in UTF-8: 25,000 characters stay under 100 KB
+var CACHE_MAX_CHUNKS_ = 40;     // ~1M characters; anything bigger is not cached
+function cachePutBig_(key, value, ttl) {
+  try {
+    var n = Math.max(1, Math.ceil(value.length / CACHE_CHUNK_CHARS_));
+    if (n > CACHE_MAX_CHUNKS_) { console.warn('[cachePutBig_] ' + key + ' too big to cache: ' + value.length + ' chars'); return false; }
+    var stamp = Utilities.getUuid().slice(0, 8), entries = {};
+    for (var i = 0; i < n; i++) entries[key + '_' + stamp + '_' + i] = value.substr(i * CACHE_CHUNK_CHARS_, CACHE_CHUNK_CHARS_);
+    var cache = CacheService.getScriptCache();
+    cache.putAll(entries, ttl);
+    cache.put(key + '_h', stamp + ':' + n, ttl); // the head goes last: readers only see a complete set
+    return true;
+  } catch (e) {
+    console.warn('[cachePutBig_] ' + key + ': ' + e.message);
+    return false;
+  }
+}
+function cacheGetBig_(key) {
+  try {
+    var cache = CacheService.getScriptCache();
+    var head = cache.get(key + '_h');
+    if (!head) return null;
+    var stamp = head.split(':')[0], n = Number(head.split(':')[1]) || 0, keys = [];
+    for (var i = 0; i < n; i++) keys.push(key + '_' + stamp + '_' + i);
+    var got = cache.getAll(keys), parts = [];
+    for (var j = 0; j < keys.length; j++) {
+      if (got[keys[j]] == null) return null;
+      parts.push(got[keys[j]]);
+    }
+    return parts.join('');
+  } catch (e) {
+    console.warn('[cacheGetBig_] ' + key + ': ' + e.message);
+    return null;
+  }
+}
+/** Without its head the chunks are unreachable (they expire on their own). */
+function cacheRemoveBig_(key) {
+  try { CacheService.getScriptCache().remove(key + '_h'); } catch (e) { console.warn('[cacheRemoveBig_] ' + key + ': ' + e.message); }
+}
+
 /**
  * Returns cached master/reference data used to populate dropdowns across the app:
  * doctors, sales staff, treatment categories, stock categories, clinic info,
@@ -1029,14 +1126,13 @@ function resetStaffPassword(token, staffId, row) {
  */
 function getMasterData(token) {
   var session = requireAuth_(token, 'staff');
-  var cache = CacheService.getScriptCache();
-  var raw = cache.get(CONFIG.CACHE.MASTER_DATA_KEY);
+  var raw = cacheGetBig_(CONFIG.CACHE.MASTER_DATA_KEY);
   var data;
   if (raw) {
     data = JSON.parse(raw);
   } else {
     data = buildMasterData_();
-    cache.put(CONFIG.CACHE.MASTER_DATA_KEY, JSON.stringify(data), CONFIG.CACHE.MASTER_DATA_TTL);
+    cachePutBig_(CONFIG.CACHE.MASTER_DATA_KEY, JSON.stringify(data), CONFIG.CACHE.MASTER_DATA_TTL);
   }
   var result = Object.assign({}, data);
   if (session.level !== 'admin') delete result.staff; // staff list is admin-only
@@ -1086,7 +1182,7 @@ function buildMasterData_() {
 }
 
 function invalidateMasterCache_() {
-  CacheService.getScriptCache().remove(CONFIG.CACHE.MASTER_DATA_KEY);
+  cacheRemoveBig_(CONFIG.CACHE.MASTER_DATA_KEY);
 }
 
 /**
@@ -1096,32 +1192,28 @@ function invalidateMasterCache_() {
  * keystroke; it only re-fetches when told to (after a save/delete of the
  * relevant entity — see invalidatePatientsLiteCache_/invalidateStockLiteCache_
  * callers). Cached server-side too so repeated logins/tabs stay cheap.
- * NOTE: CacheService values are capped at ~100KB — fine for typical clinic
- * volumes, but a very large patient/stock list could exceed it; in that case
- * this simply falls through to reading the sheet fresh every call (the
- * cache.put is wrapped defensively).
+ * Stored in chunks (cachePutBig_), so a list past CacheService's 100 KB per
+ * entry is still cached.
  */
 function listAllPatientsLite(token) {
   return safeCall_(function () {
     requireAuth_(token, 'staff');
-    var cache = CacheService.getScriptCache();
-    var raw = cache.get(CONFIG.CACHE.PATIENTS_LITE_KEY);
+    var raw = cacheGetBig_(CONFIG.CACHE.PATIENTS_LITE_KEY);
     if (raw) return { ok: true, data: JSON.parse(raw) };
     var rows = getRows_(getSheet_(CONFIG.SHEETS.PATIENTS));
     var data = rows.map(function (p) { return { id: p.ID, hn: p.HN || '', firstName: p.FirstName, lastName: p.LastName, nickname: p.Nickname || '', phone: p.Phone }; });
-    try { cache.put(CONFIG.CACHE.PATIENTS_LITE_KEY, JSON.stringify(data), CONFIG.CACHE.LITE_TTL); } catch (e) { /* too large for cache — still return live data */ }
+    cachePutBig_(CONFIG.CACHE.PATIENTS_LITE_KEY, JSON.stringify(data), CONFIG.CACHE.LITE_TTL);
     return { ok: true, data: data };
   });
 }
 function invalidatePatientsLiteCache_() {
-  CacheService.getScriptCache().remove(CONFIG.CACHE.PATIENTS_LITE_KEY);
+  cacheRemoveBig_(CONFIG.CACHE.PATIENTS_LITE_KEY);
 }
 
 function listAllStockLite(token) {
   return safeCall_(function () {
     requireAuth_(token, 'staff');
-    var cache = CacheService.getScriptCache();
-    var raw = cache.get(CONFIG.CACHE.STOCK_LITE_KEY);
+    var raw = cacheGetBig_(CONFIG.CACHE.STOCK_LITE_KEY);
     if (raw) return { ok: true, data: JSON.parse(raw) };
     var rows = getRows_(getSheet_(CONFIG.SHEETS.STOCK));
     var ovrByItem = stockPriceOverridesByItem_();
@@ -1138,12 +1230,12 @@ function listAllStockLite(token) {
       });
       return o;
     });
-    try { cache.put(CONFIG.CACHE.STOCK_LITE_KEY, JSON.stringify(data), CONFIG.CACHE.LITE_TTL); } catch (e) { /* too large for cache — still return live data */ }
+    cachePutBig_(CONFIG.CACHE.STOCK_LITE_KEY, JSON.stringify(data), CONFIG.CACHE.LITE_TTL);
     return { ok: true, data: data };
   });
 }
 function invalidateStockLiteCache_() {
-  CacheService.getScriptCache().remove(CONFIG.CACHE.STOCK_LITE_KEY);
+  cacheRemoveBig_(CONFIG.CACHE.STOCK_LITE_KEY);
 }
 
 /* ======================================================================
