@@ -285,7 +285,8 @@ var CONFIG = {
       'UnitMode', 'QtyBig', 'BigUnit', 'PackSize'],
     // Procedures — รายการหัตถการ (จัดการสินค้า/บริการ). Category is a
     // Categories row of Type 'treatment'.
-    Procedures: ['ProcID', 'Name', 'Category', 'Price', 'Status', 'CreatedAt', 'UpdatedAt'],
+    // PriceMode 'rate': Price = the first Unit (e.g. 1 cc), NextPrice = each Unit after it
+    Procedures: ['ProcID', 'Name', 'Category', 'Price', 'Status', 'CreatedAt', 'UpdatedAt', 'PriceMode', 'Unit', 'NextPrice'],
     // StockType: 'supply' (เวชภัณฑ์) | 'medicine' (ยา) | 'oral' (ยาทาน; Price1 = its ราคาขาย/หน่วย) — splits the Stock page
     // into two tabs and feeds the record modal's stock-backed name
     // suggestions (รายการเวชภัณฑ์ที่ใช้ / รายการซื้อยาเพิ่ม). Blank on rows
@@ -384,7 +385,7 @@ var CONFIG = {
     StockLog: ['QtyIn', 'QtyRemaining', 'QtyOut'],
     MedDeposits: ['QtyRemaining', 'QtyDeposited'],
     MedWithdrawals: ['Qty', 'UnitCost', 'Amount', 'UnitPrice', 'SaleAmount', 'QtyBig', 'PackSize'],
-    Procedures: ['Price'],
+    Procedures: ['Price', 'NextPrice'],
     DailySummary: ['Amount', 'Count']
   },
   // ARICH: the Drive folder that holds the database spreadsheet and the
@@ -1028,7 +1029,7 @@ function buildMasterData_() {
     stockCategories: stockCats.map(function (c) { return { id: c.CategoryID, name: c.Name }; }),
     expenseCategories: expenseCats.map(function (c) { return { id: c.CategoryID, name: c.Name }; }),
     promotions: promoRows.map(function (p) { return { id: p.PromoID, name: p.Name, price: Number(p.Price) || 0, doctorSharePct: Number(p.DoctorSharePct) || 0 }; }),
-    procedures: procRows.map(function (p) { return { id: p.ProcID, name: p.Name, category: p.Category || '', price: Number(p.Price) || 0 }; }),
+    procedures: procRows.map(function (p) { return Object.assign({ id: p.ProcID, name: p.Name, category: p.Category || '', price: Number(p.Price) || 0 }, procedureRateOut_(p)); }),
     clinicInfo: clinicInfo
   };
 }
@@ -1552,7 +1553,17 @@ function deletePromotion(token, id) {
 /* invalidates it, same as Promotions above.                             */
 /* ---------------------------------------------------------------- */
 function mapProcedureOut_(p) {
-  return { id: p.ProcID, name: p.Name, category: p.Category || '', price: Number(p.Price) || 0, status: p.Status || 'active' };
+  return Object.assign({ id: p.ProcID, name: p.Name, category: p.Category || '', price: Number(p.Price) || 0, status: p.Status || 'active' }, procedureRateOut_(p));
+}
+
+/** เรท fields of a Procedures row: {priceMode:'rate', unit, nextPrice} or {priceMode:'fixed'}. */
+function procedureRateOut_(p) {
+  return p.PriceMode === 'rate' ? { priceMode: 'rate', unit: p.Unit || '', nextPrice: Number(p.NextPrice) || 0 } : { priceMode: 'fixed' };
+}
+
+/** A ProcedureJSON line's name for print: a เรท line adds its quantity ("ฟิลเลอร์ 3 cc"). */
+function procedureLineName_(p) {
+  return String(p.name || '') + (p.priceMode === 'rate' && Number(p.qty) > 0 ? ' ' + p.qty + (p.unit ? ' ' + p.unit : '') : '');
 }
 
 function listProcedures(token) {
@@ -1577,8 +1588,14 @@ function saveProcedure(token, proc) {
       Name: String(proc.name).trim(), Category: proc.category || '',
       Price: requireNumber_(proc.price || 0, 'ราคา', { min: 0 }),
       Status: proc.status === 'inactive' ? 'inactive' : 'active',
-      CreatedAt: isNew ? nowStr_() : existing.CreatedAt, UpdatedAt: nowStr_()
+      CreatedAt: isNew ? nowStr_() : existing.CreatedAt, UpdatedAt: nowStr_(),
+      PriceMode: proc.priceMode === 'rate' ? 'rate' : '', Unit: '', NextPrice: ''
     };
+    if (obj.PriceMode === 'rate') {
+      obj.Unit = String(proc.unit || '').trim();
+      if (!obj.Unit) throw ValidationError_('กรุณาระบุหน่วยของเรท (เช่น cc, ขวด)');
+      obj.NextPrice = requireNumber_(proc.nextPrice || 0, 'ราคา' + obj.Unit + 'ต่อไป', { min: 0 });
+    }
     if (isNew) appendRow_(sheet, CONFIG.HEADERS.Procedures, obj);
     else updateRowByIndex_(sheet, CONFIG.HEADERS.Procedures, existing._row, obj);
     invalidateMasterCache_();
@@ -2763,6 +2780,7 @@ function getStockSummary(token, opts) {
       });
       return {
         id: s.ItemID, name: s.Name, stock: stockKeyOf_(s), category: s.Category || '', unit: s.Unit || '',
+        bigUnit: packSizeOf_(s) ? String(s.BigUnit || '').trim() : '', packSize: packSizeOf_(s),
         minQty: s.MinQty === '' || s.MinQty == null ? null : Number(s.MinQty),
         remaining: remaining, change: change, moves: moves
       };
@@ -4377,6 +4395,13 @@ function saveRecord(token, record) {
         doctorEntries.push({ doctorId: doctorId, base: Number(it.amount) || 0 });
         var o = { procId: p ? p.ProcID : (custom ? '' : (it.procId || '')), name: p ? p.Name : String(it.name).trim(), price: p ? Number(p.Price) || 0 : Number(it.price) || 0, amount: Number(it.amount) || 0, doctorId: doctorId, detail: String(it.detail || '').trim() };
         if (custom) o.custom = true;
+        var rate = p ? p.PriceMode === 'rate' : it.priceMode === 'rate';
+        if (rate) {
+          o.priceMode = 'rate';
+          o.qty = requireNumber_(it.qty || 0, 'จำนวน (หัตถการ บรรทัดที่ ' + (i + 1) + ')', { min: 0 });
+          o.unit = p ? String(p.Unit || '') : String(it.unit || '');
+          o.nextPrice = p ? Number(p.NextPrice) || 0 : Number(it.nextPrice) || 0;
+        }
         return o;
       });
 
@@ -4679,7 +4704,7 @@ function buildOpdSheetData_(rid) {
     { title: 'พัสดุ (ส่ง Messenger)', rows: !isTrue_(r.UseMessenger) ? [] : parseLineItems_(r.MessengerJSON).map(function (l) { return { name: withLoc(l), qty: l.qty, note: l.note || '' }; }) }
   ].filter(function (g) { return g.always || g.rows.length; });
   var procedures = parseLineItems_(r.ProcedureJSON).map(function (p) {
-    return { name: p.name, detail: p.detail || '', doctor: doctorById[p.doctorId] || '', amount: Number(p.amount) || 0 };
+    return { name: procedureLineName_(p), detail: p.detail || '', doctor: doctorById[p.doctorId] || '', amount: Number(p.amount) || 0 };
   });
   if (!procedures.length && Number(r.Amount)) procedures.push({ name: 'หัตถการ', detail: '', doctor: r.DoctorName || '', amount: Number(r.Amount) || 0 });
   var others = [];
@@ -4813,7 +4838,7 @@ function buildReceiptData_(rid) {
   var patient = getRows_(getSheet_(CONFIG.SHEETS.PATIENTS)).filter(function (p) { return p.ID === r.PatientID; })[0];
   return {
     receiptNo: r.ReceiptNo, date: dateStr_(r.Date), patientId: r.PatientID || '', hn: patient ? (patient.HN || '') : '', patientName: r.PatientName, phone: r.Phone,
-    procedureItems: parseLineItems_(r.ProcedureJSON),
+    procedureItems: parseLineItems_(r.ProcedureJSON).map(function (p) { return Object.assign({}, p, { name: procedureLineName_(p) }); }),
     serviceCategory: r.ServiceCategory, detail: r.Detail, doctorName: r.DoctorName, paymentMethod: r.PaymentMethod,
     note: r.Note || '',
     supplies: supplies, useCanula: useCanula, canulaAmount: canulaAmount, canulaNote: r.CanulaNote || '', canulaItems: canulaItemsOf_(r), otherAmount: otherAmount,
@@ -5270,7 +5295,7 @@ function reportOpts_(opts) {
 function receiptLines_(r) {
   var out = [];
   var procs = parseLineItems_(r.ProcedureJSON);
-  if (procs.length) procs.forEach(function (p) { out.push({ name: p.name + (p.detail ? ' (' + p.detail + ')' : ''), amount: Number(p.amount) || 0 }); });
+  if (procs.length) procs.forEach(function (p) { out.push({ name: procedureLineName_(p) + (p.detail ? ' (' + p.detail + ')' : ''), amount: Number(p.amount) || 0 }); });
   else if (Number(r.Amount)) out.push({ name: r.Detail ? 'หัตถการ (' + r.Detail + ')' : 'หัตถการ', amount: Number(r.Amount) || 0 });
   parseLineItems_(r.PromoJSON).forEach(function (p) { out.push({ name: 'โปร ' + p.name, amount: Number(p.amount) || 0 }); });
   parseLineItems_(r.MedicineJSON).forEach(function (m) { if (Number(m.amount) > 0) out.push({ name: (m.name || 'ยา') + (m.unitMode === 'big' ? ' ×' + m.qtyBig + ' ' + (m.bigUnit || '') : (m.qtyDispensed ? ' ×' + m.qtyDispensed : '')), amount: Number(m.amount) || 0 }); });
