@@ -587,19 +587,57 @@ function getColumns_(sheet, names) {
   var lastRow = sheet.getLastRow();
   if (lastRow < 2) return [];
   var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-  var cols = names.map(function (n) {
-    var c = headers.indexOf(n);
-    return c < 0 ? null : sheet.getRange(2, c + 1, lastRow - 1, 1).getValues();
+  // Columns a few apart are read as one block (one call to Sheets instead of several).
+  var idx = names.map(function (n) { return headers.indexOf(n); });
+  var wanted = idx.filter(function (c) { return c >= 0; }).sort(function (a, b) { return a - b; });
+  var spans = [];
+  wanted.forEach(function (c) {
+    var last = spans[spans.length - 1];
+    if (last && c - last.end <= 4) last.end = Math.max(last.end, c); else spans.push({ start: c, end: c });
+  });
+  var where = {}; // column index -> [values, offset in them]
+  spans.forEach(function (s) {
+    var vals = sheet.getRange(2, s.start + 1, lastRow - 1, s.end - s.start + 1).getValues();
+    for (var c = s.start; c <= s.end; c++) where[c] = [vals, c - s.start];
   });
   var rows = [];
   for (var r = 0; r < lastRow - 1; r++) {
-    var id = cols[0] ? cols[0][r][0] : '';
+    var id = idx[0] >= 0 ? where[idx[0]][0][r][where[idx[0]][1]] : '';
     if (id === '' || id === null) continue;
     var obj = { _row: r + 2 };
-    names.forEach(function (n, i) { obj[n] = cols[i] ? cols[i][r][0] : ''; });
+    names.forEach(function (n, i) { obj[n] = idx[i] >= 0 ? where[idx[i]][0][r][where[idx[i]][1]] : ''; });
     rows.push(obj);
   }
   return rows;
+}
+
+/**
+ * Whole rows (objects keyed by header, with _row) for the given sheet row numbers, in the order asked. Rows close
+ * together are read as one block. For showing one page of a list whose order was worked out from getColumns_.
+ */
+function readRowsAt_(sheet, rowNums) {
+  if (!rowNums.length) return [];
+  var lastCol = sheet.getLastColumn();
+  var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  var sorted = rowNums.slice().sort(function (a, b) { return a - b; });
+  var groups = [];
+  sorted.forEach(function (n) {
+    var last = groups[groups.length - 1];
+    if (last && n - last.end <= 30) last.end = n; else groups.push({ start: n, end: n });
+  });
+  // Scattered rows (a search hit across the whole sheet): one block from the first to the last instead of many calls —
+  // each call to Sheets costs more than the extra rows, and the block is never more than the whole sheet.
+  if (groups.length > 3) groups = [{ start: sorted[0], end: sorted[sorted.length - 1] }];
+  var byRow = {};
+  groups.forEach(function (g) {
+    var vals = sheet.getRange(g.start, 1, g.end - g.start + 1, lastCol).getValues();
+    vals.forEach(function (row, i) {
+      var obj = { _row: g.start + i };
+      for (var c = 0; c < headers.length; c++) obj[headers[c]] = row[c];
+      byRow[g.start + i] = obj;
+    });
+  });
+  return rowNums.map(function (n) { return byRow[n]; });
 }
 
 function findRowIndexById_(sheet, idCol, id) {
@@ -1198,13 +1236,18 @@ function invalidateMasterCache_() {
 function listAllPatientsLite(token) {
   return safeCall_(function () {
     requireAuth_(token, 'staff');
-    var raw = cacheGetBig_(CONFIG.CACHE.PATIENTS_LITE_KEY);
-    if (raw) return { ok: true, data: JSON.parse(raw) };
-    var rows = getRows_(getSheet_(CONFIG.SHEETS.PATIENTS));
-    var data = rows.map(function (p) { return { id: p.ID, hn: p.HN || '', firstName: p.FirstName, lastName: p.LastName, nickname: p.Nickname || '', phone: p.Phone }; });
-    cachePutBig_(CONFIG.CACHE.PATIENTS_LITE_KEY, JSON.stringify(data), CONFIG.CACHE.LITE_TTL);
-    return { ok: true, data: data };
+    return { ok: true, data: patientsLite_() };
   });
+}
+/** [{id, hn, firstName, lastName, nickname, phone}] of every patient, from the cache (read from the sheet when it is not
+ *  there). Every patient write in the app calls invalidatePatientsLiteCache_(). */
+function patientsLite_() {
+  var raw = cacheGetBig_(CONFIG.CACHE.PATIENTS_LITE_KEY);
+  if (raw) return JSON.parse(raw);
+  var rows = getRows_(getSheet_(CONFIG.SHEETS.PATIENTS));
+  var data = rows.map(function (p) { return { id: p.ID, hn: p.HN || '', firstName: p.FirstName, lastName: p.LastName, nickname: p.Nickname || '', phone: p.Phone }; });
+  cachePutBig_(CONFIG.CACHE.PATIENTS_LITE_KEY, JSON.stringify(data), CONFIG.CACHE.LITE_TTL);
+  return data;
 }
 function invalidatePatientsLiteCache_() {
   cacheRemoveBig_(CONFIG.CACHE.PATIENTS_LITE_KEY);
@@ -3507,7 +3550,12 @@ function listRecords(token, opts) {
     requireAuth_(token, 'staff');
     opts = opts || {};
     var filters = compactFilters_(opts.filters);
-    var rows = getRows_(getSheet_(CONFIG.SHEETS.RECORDS));
+    // Filtering and sorting only need these columns; the whole row (all ~80 columns, their JSON) is read for the
+    // page's rows alone, below. The doctor columns are read only when filtering by doctor.
+    var sheet = getSheet_(CONFIG.SHEETS.RECORDS);
+    var cols = ['RID', 'Date', 'CreatedAt', 'PatientID', 'PatientName', 'Phone', 'Status', 'VisitStatus'];
+    if (filters.doctorId) cols = cols.concat(['DoctorSharesJSON', 'DoctorID', 'DoctorName', 'DoctorCommissionPct', 'DoctorShareRaw', 'DoctorShare', 'DoctorShareNote']);
+    var rows = getColumns_(sheet, cols);
     var hnById = patientHnById_();
     if (filters.q) {
       var q = String(filters.q).trim().toLowerCase();
@@ -3531,15 +3579,23 @@ function listRecords(token, opts) {
       return dateStr_(b.Date).localeCompare(dateStr_(a.Date)) || String(b.CreatedAt).localeCompare(String(a.CreatedAt));
     });
     var page = paginate_(rows, opts.page, opts.pageSize);
-    page.items = page.items.map(function (r) { var o = mapRecordOut_(r); o.hn = hnById[r.PatientID] || ''; return o; });
+    var full = readRowsAt_(sheet, page.items.map(function (r) { return r._row; }));
+    // A row deleted between the two reads shifts the rows below it: then read the page by RID from the whole sheet.
+    var moved = full.some(function (r, i) { return !r || String(r.RID) !== String(page.items[i].RID); });
+    if (moved) {
+      var byId = {};
+      getRows_(sheet).forEach(function (r) { byId[String(r.RID)] = r; });
+      full = page.items.map(function (r) { return byId[String(r.RID)]; }).filter(Boolean);
+    }
+    page.items = full.map(function (r) { var o = mapRecordOut_(r); o.hn = hnById[r.PatientID] || ''; return o; });
     return { ok: true, data: page };
   });
 }
 
-/** {PatientID: HN} for list screens (HN column and search). */
+/** {PatientID: HN} for list screens (HN column and search) — from the cached patient list, not a read of the sheet. */
 function patientHnById_() {
   var map = {};
-  getRows_(getSheet_(CONFIG.SHEETS.PATIENTS)).forEach(function (p) { map[p.ID] = p.HN || ''; });
+  patientsLite_().forEach(function (p) { map[p.id] = p.hn || ''; });
   return map;
 }
 
@@ -4348,8 +4404,7 @@ function listPatientDeposits(token, patientId) {
 function listDeposits(token) {
   return safeCall_(function () {
     requireAuth_(token, 'staff');
-    var hnById = {}, unitById = {}, locById = {};
-    getRows_(getSheet_(CONFIG.SHEETS.PATIENTS)).forEach(function (p) { hnById[p.ID] = p.HN || ''; });
+    var hnById = patientHnById_(), unitById = {}, locById = {};
     // a lot whose item is gone (deleted, or its stock closed with ลบทั้งหมด) shows under the first open stock
     var fallbackLoc = openStockLocs_()[0] || 'A';
     getRows_(getSheet_(CONFIG.SHEETS.STOCK)).forEach(function (s) { unitById[s.ItemID] = s; locById[s.ItemID] = stockLocOf_(s) || fallbackLoc; });
@@ -4434,8 +4489,7 @@ function getDepositUsageReport(token, opts) {
     opts = opts || {};
     var from = opts.dateFrom || (todayStr_().substring(0, 8) + '01'), to = opts.dateTo || todayStr_();
     if (from > to) throw ValidationError_('วันที่เริ่มต้นต้องไม่เกินวันที่สิ้นสุด');
-    var hnById = {}, unitById = {};
-    getRows_(getSheet_(CONFIG.SHEETS.PATIENTS)).forEach(function (p) { hnById[p.ID] = p.HN || ''; });
+    var hnById = patientHnById_(), unitById = {};
     getRows_(getSheet_(CONFIG.SHEETS.STOCK)).forEach(function (s) { unitById[s.ItemID] = s.Unit || ''; });
     var lots = getRows_(getSheet_(CONFIG.SHEETS.MED_DEPOSITS)).filter(function (l) { return l.DepositID; });
     var lotById = {};
