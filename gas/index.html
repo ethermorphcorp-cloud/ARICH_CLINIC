@@ -5541,6 +5541,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   /* ---- อัปโหลด CSV ---- */
   // Header text -> field. The ราคาขาย tier columns are matched by their "N ชิ้น" number.
   var STOCK_CSV_COLUMNS = [
+    { re: /ขั้นต่ำ.*หน่วยใหญ่/, key: 'bigMinQty' }, { re: /คงเหลือ.*หน่วยใหญ่/, key: 'qtyBig' }, // before the plain ขั้นต่ำ / คงเหลือ
     { re: /^ชื่อ/, key: 'name' }, { re: /หมวด/, key: 'category' }, { re: /ชิ้น.*หน่วยใหญ่|ต่อหน่วยใหญ่/, key: 'packSize' }, { re: /ทุน.*หน่วยใหญ่/, key: 'bigCostPrice' },
     { re: /^หน่วยใหญ่/, key: 'bigUnit' }, { re: /หน่วย/, key: 'unit' },
     { re: /ขั้นต่ำ/, key: 'minQty' }, { re: /คงเหลือ/, key: 'qty' }, { re: /ทุน/, key: 'costPrice' }
@@ -5549,7 +5550,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var h = [type === 'supply' ? 'ชื่อเวชภัณฑ์' : 'ชื่อยา', 'หมวดหมู่', 'หน่วย', 'จำนวนสต๊อกขั้นต่ำ', 'จำนวนคงเหลือ'];
     if (type === 'oral') return h.concat(['ราคาทุน', 'ราคาขาย']); // ราคาขาย = ราคาขาย/หน่วย (the 1-ชิ้น price)
     return type === 'medicine' ? h.concat(['ราคาทุน'], STOCK_PRICE_TIERS.map(function (t) { return 'ราคาขาย จำนวน ' + t + ' ชิ้น'; }),
-      ['หน่วยใหญ่', 'จำนวนชิ้นต่อหน่วยใหญ่', 'ราคาทุนหน่วยใหญ่'], STOCK_PRICE_TIERS.map(function (t) { return 'ราคาขายหน่วยใหญ่ จำนวน ' + t; })) : h;
+      ['หน่วยใหญ่', 'จำนวนชิ้นต่อหน่วยใหญ่', 'ราคาทุนหน่วยใหญ่', 'จำนวนสต๊อกขั้นต่ำหน่วยใหญ่', 'จำนวนคงเหลือหน่วยใหญ่'], STOCK_PRICE_TIERS.map(function (t) { return 'ราคาขายหน่วยใหญ่ จำนวน ' + t; })) : h;
   }
   function downloadStockCsvTemplate() {
     var csv = '﻿' + stockCsvHeaders(state.stock.type).join(',') + '\r\n';

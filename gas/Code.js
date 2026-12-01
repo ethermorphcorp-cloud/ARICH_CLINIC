@@ -2537,8 +2537,9 @@ function nextSeqBlock_(counterKey, n, pad) {
 
 /**
  * CSV upload. payload: {type, rows:[{name, category, unit, minQty, qty,
- * costPrice, prices:[6], bigUnit, packSize, bigCostPrice, bigPrices:[6]}]} — already parsed client-side. Rows are matched to
- * existing items of the same type by name (trimmed, case-insensitive):
+ * costPrice, prices:[6], bigUnit, packSize, bigCostPrice, bigPrices:[6], bigMinQty, qtyBig}]} — already parsed client-side.
+ * qtyBig (จำนวนคงเหลือหน่วยใหญ่) adds qtyBig × จำนวนชิ้น to จำนวนคงเหลือ. Rows are matched to
+ * existing items of the same type by name (spaces normalised, case-insensitive):
  * matches are updated, the rest created. A blank cell leaves that field as
  * it was; a non-blank จำนวนคงเหลือ that differs from the current quantity is
  * written as an 'import' StockLog entry dated today. ราคาทุน is ignored for
@@ -2560,16 +2561,18 @@ function importStockCsv(token, payload) {
     // Validate everything before writing anything.
     var clean = input.map(function (r, i) {
       var line = ' (แถวที่ ' + (i + 1) + ')';
-      var name = String(r.name || '').trim();
+      var name = normName_(r.name);
       if (!name) throw ValidationError_('ไม่มีชื่อรายการ' + line);
       var prices = Array.isArray(r.prices) ? r.prices : [];
       return {
-        name: name, category: String(r.category || '').trim(), unit: String(r.unit || '').trim(),
+        name: name, category: normName_(r.category), unit: normName_(r.unit),
         minQty: optionalNumber_(r.minQty, 'จำนวนสต๊อกขั้นต่ำ' + line),
         qty: optionalNumber_(r.qty, 'จำนวนคงเหลือ' + line),
+        bigMinQty: optionalNumber_(r.bigMinQty, 'จำนวนสต๊อกขั้นต่ำหน่วยใหญ่' + line),
+        qtyBig: optionalNumber_(r.qtyBig, 'จำนวนคงเหลือหน่วยใหญ่' + line),
         costPrice: isAdmin ? optionalNumber_(r.costPrice, 'ราคาทุน' + line) : '',
         prices: STOCK_PRICE_TIERS.map(function (t, k) { return optionalNumber_(prices[k], 'ราคาขาย ' + t + ' ชิ้น' + line); }),
-        bigUnit: String(r.bigUnit || '').trim(),
+        bigUnit: normName_(r.bigUnit),
         packSize: optionalNumber_(r.packSize, 'จำนวนชิ้นต่อหน่วยใหญ่' + line),
         bigCostPrice: isAdmin ? optionalNumber_(r.bigCostPrice, 'ราคาทุนหน่วยใหญ่' + line) : '',
         bigPrices: STOCK_PRICE_TIERS.map(function (t, k) { return optionalNumber_((Array.isArray(r.bigPrices) ? r.bigPrices : [])[k], 'ราคาขายหน่วยใหญ่ ' + t + line); })
@@ -2583,7 +2586,7 @@ function importStockCsv(token, payload) {
       var headers = CONFIG.HEADERS.Stock;
       var allRows = getRows_(stockSheet);
       var byName = {};
-      allRows.forEach(function (r) { if (stockTypeOf_(r) === type && stockLocOf_(r) === loc) byName[String(r.Name).trim().toLowerCase()] = r; });
+      allRows.forEach(function (r) { if (stockTypeOf_(r) === type && stockLocOf_(r) === loc) byName[normName_(r.Name).toLowerCase()] = r; });
 
       var newCount = clean.filter(function (r, i) {
         var key = r.name.toLowerCase();
@@ -2615,12 +2618,16 @@ function importStockCsv(token, payload) {
         STOCK_PRICE_TIERS.forEach(function (t, k) { if (r.bigPrices[k] !== '') row['BigPrice' + t] = r.bigPrices[k]; });
         var bigPriced = (row.BigCostPrice !== undefined && row.BigCostPrice !== '') || STOCK_PRICE_TIERS.some(function (t) { return row['BigPrice' + t] !== undefined && row['BigPrice' + t] !== ''; });
         if (bigPriced && (!String(row.BigUnit || '').trim() || !(Number(row.PackSize) > 0))) throw ValidationError_('ราคาหน่วยใหญ่ต้องมีชื่อหน่วยใหญ่และจำนวนชิ้นต่อหน่วยใหญ่ (' + r.name + ')');
+        var hasBig = !!String(row.BigUnit || '').trim() && Number(row.PackSize) > 0;
+        if ((r.bigMinQty !== '' || r.qtyBig !== '') && !hasBig) throw ValidationError_('จำนวนหน่วยใหญ่ต้องมีชื่อหน่วยใหญ่และจำนวนชิ้นต่อหน่วยใหญ่ (' + r.name + ')');
+        if (r.bigMinQty !== '') row.BigMinQty = r.bigMinQty;
         row.UpdatedAt = now;
-        if (r.qty !== '') {
+        if (r.qty !== '' || r.qtyBig !== '') { // จำนวนคงเหลือ (หน่วยย่อย) + จำนวนคงเหลือหน่วยใหญ่ × จำนวนชิ้น
+          var want = round2_((r.qty === '' ? 0 : r.qty) + (r.qtyBig === '' ? 0 : r.qtyBig * Number(row.PackSize)));
           var current = Number(row.Qty) || 0;
-          if (isNew || r.qty !== current) {
-            logs.push({ row: row, qtyIn: Math.max(0, r.qty - current), qtyOut: Math.max(0, current - r.qty), remaining: r.qty });
-            row.Qty = r.qty;
+          if (isNew || want !== current) {
+            logs.push({ row: row, qtyIn: Math.max(0, want - current), qtyOut: Math.max(0, current - want), remaining: want });
+            row.Qty = want;
           }
         }
       });
