@@ -228,7 +228,7 @@ var CONFIG = {
     // matters to the record.
     // VisitStatus: 'dispensed' จัดยาแล้ว → 'waiting_doctor' รอพบแพทย์ →
     // 'with_doctor' พบแพทย์ → 'waiting_payment' รอชำระเงิน → 'completed' เสร็จสิ้น (= paid); older
-    // ''/'scheduled' read as 'dispensed', a stored 'completed' that isn't paid
+    // 'scheduled' reads as 'dispensed', blank = 'none' (made by hand, waiting for the customer), a stored 'completed' that isn't paid
     // reads as 'waiting_payment' (see visitStatusOf_). QueueDate/QueueDoctor:
     // the day's queue number, taken when the customer arrives (รอพบแพทย์) and
     // kept through the later steps; QueuePay is no longer used. VisitDoctorID/
@@ -631,8 +631,15 @@ function rowValues_(sheet, headers, obj) {
   });
 }
 
+/** A sheet only has ~1000 rows to start with and writing below its last one fails: adds rows (1000 at least) so row lastRow exists. */
+function ensureRows_(sheet, lastRow) {
+  var missing = lastRow - sheet.getMaxRows();
+  if (missing > 0) sheet.insertRowsAfter(sheet.getMaxRows(), Math.max(1000, missing));
+}
+
 function appendRow_(sheet, headers, obj) {
   var rowIndex = sheet.getLastRow() + 1;
+  ensureRows_(sheet, rowIndex);
   applyTextColumnFormat_(sheet, headers, rowIndex);
   sheet.getRange(rowIndex, 1, 1, headers.length).setValues([rowValues_(sheet, headers, obj)]);
   return rowIndex;
@@ -2681,6 +2688,7 @@ function importStockCsv(token, payload) {
       }
       if (created.length) {
         var firstNew = stockSheet.getLastRow() + 1;
+        ensureRows_(stockSheet, firstNew + created.length - 1);
         resetNumberFormats_(stockSheet, headers, firstNew, created.length);
         stockSheet.getRange(firstNew, 1, created.length, headers.length).setValues(created.map(toValues));
       }
@@ -2692,6 +2700,7 @@ function importStockCsv(token, payload) {
           return CONFIG.HEADERS.StockLog.map(function (h) { return obj[h] !== undefined ? obj[h] : ''; });
         });
         var firstLog = logSheet.getLastRow() + 1;
+        ensureRows_(logSheet, firstLog + logValues.length - 1);
         resetNumberFormats_(logSheet, CONFIG.HEADERS.StockLog, firstLog, logValues.length);
         logSheet.getRange(firstLog, 1, logValues.length, CONFIG.HEADERS.StockLog.length).setValues(logValues);
       }
@@ -3117,7 +3126,7 @@ function mapRecordOut_(r) {
     withdrawItems: parseLineItems_(r.WithdrawJSON),
     estimatedRevenue: grossBase,
     totalCollected: collected,
-    visitStatus: visitStatusOf_(r), // see visitStatusOf_: older ''/'scheduled' read as จัดยาแล้ว
+    visitStatus: visitStatusOf_(r), // see visitStatusOf_: blank = 'none', older 'scheduled' reads as จัดยาแล้ว
     opdCreated: !!r.OpdCreatedAt, patientPending: !r.PatientID, // ใบ OPD saved at least once / the customer is still only a typed name (รออัพเดท)
     treated: recordTreated_(r), editRemarks: parseLineItems_(r.EditRemarksJSON),
     queueDate: r.QueueDate ? dateStr_(r.QueueDate) : '', queueDoctor: Number(r.QueueDoctor) || null, queuePay: null,
@@ -3188,12 +3197,15 @@ function recordCollected_(r) {
    --------------------------------------------------------------------- */
 // 'awaiting_patient' รออัพเดทข้อมูลคนไข้: a treatment record saved with only a typed name — off the board, no moves or
 // payment until assignRecordPatient gives it a profile (it then becomes 'pending').
-var VISIT_FLOW_ = ['awaiting_patient', 'dispensed', 'pending', 'waiting_doctor', 'with_doctor', 'waiting_payment', 'completed'];
+// 'none' (stored as a blank cell): a treatment record made by hand that waits for the customer to arrive — off the board
+// until someone sets it to รอดำเนินการ.
+var VISIT_FLOW_ = ['awaiting_patient', 'none', 'dispensed', 'pending', 'waiting_doctor', 'with_doctor', 'waiting_payment', 'completed'];
 
-/** The record's step, whatever older rows stored: paid = เสร็จสิ้น; a stored 'completed' that isn't paid is รอชำระเงิน; ''/'scheduled' = จัดยาแล้ว. */
+/** The record's step, whatever older rows stored: paid = เสร็จสิ้น; a stored 'completed' that isn't paid is รอชำระเงิน; blank = 'none'; 'scheduled' = จัดยาแล้ว. */
 function visitStatusOf_(r) {
   if (r.Status === 'paid') return 'completed';
   var v = String(r.VisitStatus || '');
+  if (v === '' || v === 'none') return 'none';
   if (v === 'awaiting_patient' || v === 'pending' || v === 'waiting_doctor' || v === 'with_doctor' || v === 'waiting_payment') return v;
   if (v === 'completed') return r.Status === 'cancelled' ? 'completed' : 'waiting_payment';
   return 'dispensed';
@@ -3223,15 +3235,18 @@ function applyVisitStatus_(r, to, day, shiftDate, doctor) {
   if (from === 'awaiting_patient' || to === 'awaiting_patient') throw ValidationError_('รายการนี้รออัพเดทข้อมูลคนไข้ — เพิ่มข้อมูลคนไข้ก่อน');
   // จัดยาแล้ว only moves on to รอดำเนินการ: the profile is filled in and the front creates the ใบ OPD there.
   if (from === 'dispensed' && to !== 'pending') throw ValidationError_('ต้องเปลี่ยนเป็นรอดำเนินการก่อน (ใส่ข้อมูลคนไข้และสร้างใบ OPD)');
-  if (to === 'pending' && !r.PatientID && from === 'dispensed') throw ValidationError_('กรุณาใส่ข้อมูลคนไข้ก่อนเปลี่ยนเป็นรอดำเนินการ');
+  // A blank status (waiting for the customer) only moves on to รอดำเนินการ — or straight to รอชำระเงิน when the treatment is saved.
+  if (from === 'none' && to !== 'pending' && to !== 'waiting_payment') throw ValidationError_('ต้องเปลี่ยนเป็นรอดำเนินการก่อน');
+  if (to === 'none' && from !== 'pending') throw ValidationError_('ย้อนเป็นค่าว่างได้จากรอดำเนินการเท่านั้น');
+  if (to === 'pending' && !r.PatientID && (from === 'dispensed' || from === 'none')) throw ValidationError_('กรุณาใส่ข้อมูลคนไข้ก่อนเปลี่ยนเป็นรอดำเนินการ');
   if (to === 'with_doctor') {
     if (!r.OpdCreatedAt) throw ValidationError_('ต้องสร้างใบ OPD ก่อนพบแพทย์');
     if (doctor) { r.VisitDoctorID = doctor.id; r.VisitDoctorName = doctor.name; }
     else if (!r.VisitDoctorID) throw ValidationError_('กรุณาเลือกแพทย์ที่จะเข้าพบ');
-  } else if (to === 'dispensed' || to === 'pending' || to === 'waiting_doctor') {
+  } else if (to === 'none' || to === 'dispensed' || to === 'pending' || to === 'waiting_doctor') {
     r.VisitDoctorID = ''; r.VisitDoctorName = '';
   }
-  if (to === 'dispensed' || to === 'pending') {
+  if (to === 'none' || to === 'dispensed' || to === 'pending') {
     r.QueueDate = ''; r.QueueDoctor = ''; r.QueuePay = '';
   } else {
     // First arrival: the customer takes today as their queue day (and treatment date, when asked) and a doctor-queue number.
@@ -3242,7 +3257,7 @@ function applyVisitStatus_(r, to, day, shiftDate, doctor) {
     if (!r.QueueDoctor) r.QueueDoctor = nextQueueNo_('D', dateStr_(r.QueueDate));
     r.QueuePay = '';
   }
-  r.VisitStatus = to;
+  r.VisitStatus = to === 'none' ? '' : to;
 }
 
 /** ส่วนแบ่งคลีนิค = everything collected − ส่วนแบ่งเซลล์ − ส่วนแบ่งแพทย์ (final, after the daily minimum). Read this rather than the ClinicShare column, which older rows wrote without ยา/รายการอื่นๆ. */
@@ -4526,9 +4541,10 @@ function saveRecord(token, record) {
       var salesPct = sales ? (Number(sales.CommissionRate) || 0) : 0;
       var doctorShares = buildDoctorShares_(doctorEntries, doctorById);
       // สถานะการรักษา: a save keeps the record's step; "บันทึกการรักษา" (record.complete) moves it on to
-      // รอชำระเงิน; a record made by hand (no จัดยา-เบิกยา first) starts at พบแพทย์. Paying makes it เสร็จสิ้น.
+      // รอชำระเงิน; a record made by hand (no จัดยา-เบิกยา first) starts blank ('none') until the customer arrives and
+      // someone sets it to รอดำเนินการ. Paying makes it เสร็จสิ้น.
       var visitFields = isNew
-        ? { VisitStatus: 'pending', QueueDate: '', QueueDoctor: '', QueuePay: '', VisitDoctorID: '', VisitDoctorName: '' }
+        ? { VisitStatus: '', QueueDate: '', QueueDoctor: '', QueuePay: '', VisitDoctorID: '', VisitDoctorName: '' }
         : { VisitStatus: visitStatusOf_(existing), QueueDate: existing.QueueDate || '', QueueDoctor: existing.QueueDoctor || '', QueuePay: existing.QueuePay || '', VisitDoctorID: existing.VisitDoctorID || '', VisitDoctorName: existing.VisitDoctorName || '' };
 
       var obj = {
@@ -4576,18 +4592,19 @@ function saveRecord(token, record) {
       // No profile yet: รออัพเดทข้อมูลคนไข้ (off the board; a จัดยาแล้ว record keeps its step). A profile picked while
       // editing such a record makes it รอดำเนินการ, and its ยาฝาก lots / ใบเบิก lines become the patient's (adopting).
       var adopting = !isNew && !existing.PatientID && !!patient.ID;
-      if (!patient.ID && (isNew || visitStatusOf_(existing) === 'pending')) obj.VisitStatus = 'awaiting_patient';
-      if (adopting && visitStatusOf_(existing) === 'awaiting_patient') obj.VisitStatus = 'pending';
-      // A ใบ OPD made by hand waits at รอดำเนินการ (visitFields above); the front moves it on to รอพบแพทย์ / พบแพทย์.
+      if (!patient.ID && (isNew || visitStatusOf_(existing) === 'pending' || visitStatusOf_(existing) === 'none')) obj.VisitStatus = 'awaiting_patient';
+      if (adopting && visitStatusOf_(existing) === 'awaiting_patient') obj.VisitStatus = '';
+      // A ใบ OPD made by hand waits blank (visitFields above); the front sets รอดำเนินการ when the customer arrives.
       if (record.complete && visitStatusOf_(obj) !== 'completed') applyVisitStatus_(obj, 'waiting_payment', todayStr_(), false);
       // "สร้างใบ OPD" (จัดยา-เบิกยา / the รอดำเนินการ card): saving the ใบ OPD moves จัดยาแล้ว / รอดำเนินการ on to
       // รอพบแพทย์, which takes today's queue number (and today as the date of a record dispensed earlier).
       if (record.toWaitingDoctor && !isNew) {
         if (!patient.ID) throw ValidationError_('กรุณาใส่ข้อมูลคนไข้ก่อนสร้างใบ OPD');
-        if (visitStatusOf_(obj) === 'dispensed') obj.VisitStatus = 'pending'; // the profile is there (patient above)
+        if (visitStatusOf_(obj) === 'dispensed' || visitStatusOf_(obj) === 'none') obj.VisitStatus = 'pending'; // the profile is there (patient above)
         if (visitStatusOf_(obj) === 'pending') applyVisitStatus_(obj, 'waiting_doctor', todayStr_(), true);
       }
       obj.VisitStatus = visitStatusOf_(obj);
+      if (obj.VisitStatus === 'none') obj.VisitStatus = ''; // stored as a blank cell
       // เสร็จสิ้น (paid) records are edited by an admin only; any edit of a record that already had its treatment
       // saved (รอชำระเงิน once, even if sent back to พบแพทย์) keeps a remark of why.
       if (!isNew && existing.Status === 'paid' && session.level !== 'admin') throw ValidationError_('รายการที่ชำระเงินแล้ว แก้ไขได้เฉพาะผู้ดูแลระบบ');
@@ -5091,8 +5108,9 @@ function assignRecordPatient(token, rid, patientId) {
       var patient = getRows_(getSheet_(CONFIG.SHEETS.PATIENTS)).filter(function (p) { return p.ID === patientId; })[0];
       if (!patient) throw ValidationError_('ไม่พบข้อมูลคนไข้ที่เลือก');
       var name = patient.FirstName + ' ' + patient.LastName;
-      // รออัพเดทข้อมูลคนไข้ → รอดำเนินการ: with the profile it goes on the board (a จัดยาแล้ว record keeps its step).
-      var visit = visitStatusOf_(row) === 'awaiting_patient' ? { VisitStatus: 'pending' } : {};
+      // รออัพเดทข้อมูลคนไข้ → blank (waits for the customer like any record made by hand; a จัดยาแล้ว record keeps its step).
+      // The caller moves it on to รอดำเนินการ when asked (thenPending).
+      var visit = visitStatusOf_(row) === 'awaiting_patient' ? { VisitStatus: '' } : {};
       updateRowByIndex_(sheet, CONFIG.HEADERS.Records, row._row, Object.assign({}, row, { PatientID: patient.ID, PatientName: name, Phone: patient.Phone, UpdatedAt: nowStr_() }, visit));
       var wdSheet = getSheet_(CONFIG.SHEETS.MED_WITHDRAWALS);
       getRows_(wdSheet).filter(function (w) { return w.RecordID === rid; }).forEach(function (w) {
@@ -5113,7 +5131,7 @@ function assignRecordPatient(token, rid, patientId) {
 }
 
 /**
- * Moves a treatment record to another step: to = 'dispensed' | 'pending' | 'waiting_doctor' | 'with_doctor' | 'waiting_payment'.
+ * Moves a treatment record to another step: to = 'none' (blank, from รอดำเนินการ only) | 'dispensed' | 'pending' | 'waiting_doctor' | 'with_doctor' | 'waiting_payment'.
  * Arriving (รอพบแพทย์) takes today's next queue number, and a record dispensed on an earlier day takes today as its
  * treatment date; พบแพทย์ needs the doctor (doctorId) the customer goes in to see.
  */
@@ -5177,7 +5195,7 @@ function getQueueBoard(token, date) {
     getRows_(getSheet_(CONFIG.SHEETS.RECORDS)).forEach(function (r) {
       if (r.Status === 'cancelled') return;
       var st = visitStatusOf_(r), d = dateStr_(r.QueueDate || r.Date), carry = false;
-      if (st === 'dispensed' || st === 'awaiting_patient') return; // not on the board until it becomes รอดำเนินการ
+      if (st === 'dispensed' || st === 'awaiting_patient' || st === 'none') return; // not on the board until it becomes รอดำเนินการ
       if (st !== 'pending' && d !== day) {
         if (st !== 'completed' && day === today && d < today) carry = true; else return;
       }
@@ -7185,6 +7203,7 @@ function seedDemoData(token) {
       });
       if (logValues.length) {
         var firstLogRow = logSheet.getLastRow() + 1;
+        ensureRows_(logSheet, firstLogRow + logValues.length - 1);
         resetNumberFormats_(logSheet, CONFIG.HEADERS.StockLog, firstLogRow, logValues.length);
         logSheet.getRange(firstLogRow, 1, logValues.length, CONFIG.HEADERS.StockLog.length).setValues(logValues);
       }

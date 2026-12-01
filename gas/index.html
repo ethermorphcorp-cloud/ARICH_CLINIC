@@ -1745,6 +1745,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   }
   function openMedPicker(el) {
     if (!el || !el.id) return;
+    if (el.getAttribute('data-med-pick') === 'proc') return openProcPicker(el);
     var type = el.getAttribute('data-med-pick'), loc = el.getAttribute('data-med-loc') || '', namesOnly = el.hasAttribute('data-med-names');
     var otherArg = el.getAttribute('data-med-other');
     var opts = medPickOptions(type, el.value, loc, namesOnly);
@@ -1757,6 +1758,57 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       input.value = loc || namesOnly ? item.name : (item.label || item.name);
       input.dispatchEvent(new Event('input', { bubbles: true })); // untrusted: the handler links the line, no re-open
     }, null);
+  }
+  /* รายการหัตถการ picker: a text box (data-med-pick="proc", so it shares the stock picker's focus / click / typing /
+   * Enter / Escape handling) that lists the active procedures A–Z by name and narrows while typing (name or หมวดหมู่). */
+  var PROC_OTHER_LABEL = 'อื่นๆ (ระบุเอง)';
+  function procPriceText(x) { return x.priceMode === 'rate' ? 'เรท ' + money(x.price) + ' / ' + (x.unit || 'หน่วย') + ' แรก' : money(x.price); }
+  /** What the picker box shows for a line: the procedure's name, อื่นๆ, or a saved name whose procedure is no longer active. */
+  function procPickLabel(pr) {
+    if (pr.procId === '__other__') return PROC_OTHER_LABEL;
+    var x = pr.procId && (state.master.procedures || []).filter(function (p) { return p.id === pr.procId; })[0];
+    return x ? x.name : (pr.procId ? pr.name || '' : '');
+  }
+  function procPickerHtml(pr, i) {
+    var label = procPickLabel(pr);
+    return '<input type="text" id="procPick' + i + '" data-med-pick="proc" data-proc-idx="' + i + '" data-proc-label="' + esc(label) + '" autocomplete="off" placeholder="— เลือกหัตถการ (พิมพ์ค้นหา) —" value="' + esc(label) + '" style="' + inputStyle + '">';
+  }
+  function procPickOptions(q) {
+    var ql = normName(q);
+    var list = (state.master.procedures || []).slice().sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || ''), 'en', { numeric: true, sensitivity: 'base' }); }); // A–Z, then ก–ฮ
+    // The box still showing a picked name (or อื่นๆ) lists everything; typed text narrows it.
+    var exact = ql === normName(PROC_OTHER_LABEL) || list.some(function (x) { return normName(x.name) === ql; });
+    return list.filter(function (x) { return !ql || exact || normName(x.name + ' ' + (x.category || '')).indexOf(ql) > -1; })
+      .map(function (x) { return { value: x.id, label: x.name, sub: (x.category ? x.category + ' · ' : '') + procPriceText(x) }; })
+      .concat([{ value: '__other__', label: PROC_OTHER_LABEL, sub: '' }]);
+  }
+  function openProcPicker(el) {
+    var i = Number(el.getAttribute('data-proc-idx')), line = state.draft && state.draft.procedureItems && state.draft.procedureItems[i];
+    if (!line) return;
+    openPortal(el.id, procPickOptions(el.value), function (id) { applyProcedurePick(i, id); }, line.procId);
+  }
+  /** A procedure picked for line i: its name, price (or เรท) and amount go onto the line. */
+  function applyProcedurePick(i, val) {
+    var procLine = state.draft && state.draft.procedureItems && state.draft.procedureItems[i];
+    if (!procLine) return;
+    procLine.procId = val;
+    var proc = (state.master.procedures || []).filter(function (p) { return p.id === val; })[0];
+    if (proc) {
+      procLine.name = proc.name; procLine.price = proc.price;
+      if (proc.priceMode === 'rate') {
+        procLine.priceMode = 'rate'; procLine.unit = proc.unit; procLine.nextPrice = proc.nextPrice;
+        procLine.qty = Number(procLine.qty) > 0 ? procLine.qty : 1; procLine._amtTyped = false;
+        procLine.amount = procedureRateAmount(proc.price, proc.nextPrice, procLine.qty);
+      } else {
+        delete procLine.priceMode; delete procLine.unit; delete procLine.nextPrice; delete procLine.qty;
+        if (!procLine.amount) procLine.amount = proc.price;
+      }
+    } else if (val === '__other__') {
+      procLine.name = ''; procLine.price = 0;
+      delete procLine.priceMode; delete procLine.unit; delete procLine.nextPrice; delete procLine.qty;
+    }
+    render();
+    updateRecordPreview();
   }
   /** Stock suggest-cache entries of one type ('supply' | 'medicine'), optionally of one ยา stock ('A' | 'B'). */
   function stockItemsOfType(type, loc) {
@@ -2401,7 +2453,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       date: todayStr(), patientId: patient.id, patientName: patient.firstName + ' ' + patient.lastName, phone: patient.phone,
       patientNickname: patient.nickname || '',
       serviceCategory: '', detail: '', salesId: '', useCanula: false, canulaAmount: 0,
-      amount: 0, otherAmount: 0, status: 'unpaid', visitStatus: 'pending', note: '', receiptNo: '',
+      amount: 0, otherAmount: 0, status: 'unpaid', visitStatus: 'none', note: '', receiptNo: '',
       opdImageFileId: '',
       _patientQuery: patient.firstName + ' ' + patient.lastName, _patientSuggest: []
     }, emptyLineItemGroups()));
@@ -2580,23 +2632,25 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   // VisitStatus is a separate workflow marker from the payment Status above —
   // it never affects revenue gating, calendar coloring, or receipt issuance.
   // Set by the server: จัดยาแล้ว → รอดำเนินการ → รอพบแพทย์ → พบแพทย์ → รอชำระเงิน → เสร็จสิ้น (= paid); see visitStatusOf_ in Code.js.
-  var VISIT_STATUS_LABEL = { awaiting_patient: 'รออัพเดทข้อมูลคนไข้', dispensed: 'จัดยาแล้ว', pending: 'รอดำเนินการ', waiting_doctor: 'รอพบแพทย์', with_doctor: 'พบแพทย์', waiting_payment: 'รอชำระเงิน', completed: 'เสร็จสิ้น' };
-  var VISIT_STATUS_COLOR = { awaiting_patient: 'var(--red-soft)', dispensed: 'var(--hover-bg)', pending: 'var(--amber-soft)', waiting_doctor: 'var(--accent-soft)', with_doctor: 'var(--gold-soft)', waiting_payment: 'var(--pink-soft)', completed: 'var(--green-soft)' };
+  // none: a record made by hand waiting for the customer — shown blank ("-"), off the board until set to รอดำเนินการ.
+  var VISIT_STATUS_LABEL = { awaiting_patient: 'รออัพเดทข้อมูลคนไข้', none: 'ค่าว่าง', dispensed: 'จัดยาแล้ว', pending: 'รอดำเนินการ', waiting_doctor: 'รอพบแพทย์', with_doctor: 'พบแพทย์', waiting_payment: 'รอชำระเงิน', completed: 'เสร็จสิ้น' };
+  var VISIT_STATUS_COLOR = { awaiting_patient: 'var(--red-soft)', none: 'var(--hover-bg)', dispensed: 'var(--hover-bg)', pending: 'var(--amber-soft)', waiting_doctor: 'var(--accent-soft)', with_doctor: 'var(--gold-soft)', waiting_payment: 'var(--pink-soft)', completed: 'var(--green-soft)' };
   // The steps of the board / records (จัดยาแล้ว lives on จัดยา-เบิกยา only).
   var VISIT_FLOW = ['pending', 'waiting_doctor', 'with_doctor', 'waiting_payment', 'completed'];
   /** The treatment form (บันทึกการรักษา) opens from พบแพทย์ on — before that the record has no treatment content yet. */
   function canEditVisit(s) { s = visitStatusKey(s); return s === 'with_doctor' || s === 'waiting_payment'; }
-  function visitStatusKey(s) { return VISIT_STATUS_LABEL[s] ? s : 'dispensed'; } // older ''/'scheduled' records too
+  function visitStatusKey(s) { return s === '' ? 'none' : VISIT_STATUS_LABEL[s] ? s : 'dispensed'; } // older 'scheduled' records read as จัดยาแล้ว
   /** The badge; `r` (a record or card with queueDoctor / queuePay) adds its queue number to รอพบแพทย์ / รอชำระเงิน. */
   function visitStatusBadge(s, r) {
     s = visitStatusKey(s);
+    if (s === 'none') return '<span style="color:var(--muted)" title="ยังไม่มีสถานะ — เปลี่ยนเป็น รอดำเนินการ เมื่อลูกค้ามาถึง">-</span>';
     var q = r && s !== 'dispensed' ? r.queueDoctor : null; // the queue number is taken at รอพบแพทย์ and kept to the end
     return '<span class="tag-badge" style="background:' + VISIT_STATUS_COLOR[s] + ';white-space:nowrap">' + esc(VISIT_STATUS_LABEL[s]) + (q ? ' · คิว ' + esc(q) : '') + '</span>';
   }
   /** Moves a record one step (to: dispensed | waiting_doctor | waiting_payment) and refreshes what is on screen. */
   function moveVisit(rid, to, from) {
     // จัดยาแล้ว → รอดำเนินการ: the customer's profile is needed and the front creates the ใบ OPD.
-    if (to === 'pending' && from === 'dispensed') return startPending(rid);
+    if (to === 'pending' && (from === 'dispensed' || from === 'none')) return startPending(rid);
     // Going in to see the doctor (from รอพบแพทย์): pick which doctor first, then print the ใบ OPD and open the draft treatment record.
     if (to === 'with_doctor' && from === 'waiting_doctor') {
       return pickDoctor().then(function (doctorId) {
@@ -2669,7 +2723,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   function doMove(rid, to, doctorId) {
     return call('setVisitStatus', session.token, rid, to, doctorId || '').then(function (res) {
       if (to === 'waiting_payment' && state.notify.known) state.notify.known[rid] = true;
-      toast('success', 'เปลี่ยนสถานะเป็น ' + VISIT_STATUS_LABEL[to] + (to === 'waiting_doctor' && res.data.queueDoctor ? ' · คิว ' + res.data.queueDoctor : '') + (to === 'with_doctor' && res.data.visitDoctorName ? ' · ' + res.data.visitDoctorName : ''));
+      toast('success', (to === 'none' ? 'เปลี่ยนสถานะเป็นค่าว่างแล้ว' : 'เปลี่ยนสถานะเป็น ' + VISIT_STATUS_LABEL[to]) + (to === 'waiting_doctor' && res.data.queueDoctor ? ' · คิว ' + res.data.queueDoctor : '') + (to === 'with_doctor' && res.data.visitDoctorName ? ' · ' + res.data.visitDoctorName : ''));
       afterRecordWrite();
       return res;
     });
@@ -2686,13 +2740,15 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       inputValidator: function (v) { return v ? null : 'กรุณาเลือกแพทย์'; }
     }).then(function (r) { return r.isConfirmed ? r.value : ''; });
   }
-  /** Menu entries that move a record along (or back, while unpaid): [{value:'move:<to>', ...}]. */
-  function visitMoveActions(status, paid) {
+  /** Menu entries that move a record along (or back, while unpaid): [{value:'move:<to>', ...}].
+   *  handMade: the record was made by hand (no จัดยา-เบิกยา lines), so รอดำเนินการ goes back to blank, not จัดยาแล้ว. */
+  function visitMoveActions(status, paid, handMade) {
     var acts = [];
     status = visitStatusKey(status);
     if (paid) return acts;
-    if (status === 'dispensed') acts.push({ value: 'move:pending', label: 'เปลี่ยนสถานะเป็น รอดำเนินการ', icon: 'arrow_forward' });
-    if (status === 'pending') acts.push({ value: 'move:waiting_doctor', label: 'รอพบแพทย์ (จัดคิว)', icon: 'arrow_forward' }, { value: 'move:dispensed', label: 'ย้อนไปจัดยาแล้ว', icon: 'undo' });
+    if (status === 'dispensed' || status === 'none') acts.push({ value: 'move:pending', label: 'เปลี่ยนสถานะเป็น รอดำเนินการ', icon: 'arrow_forward' });
+    if (status === 'pending') acts.push({ value: 'move:waiting_doctor', label: 'รอพบแพทย์ (จัดคิว)', icon: 'arrow_forward' },
+      handMade ? { value: 'move:none', label: 'ย้อนเป็นค่าว่าง', icon: 'undo' } : { value: 'move:dispensed', label: 'ย้อนไปจัดยาแล้ว', icon: 'undo' });
     if (status === 'waiting_doctor') acts.push({ value: 'move:with_doctor', label: 'พบแพทย์ (เลือกแพทย์ + พิมพ์ใบ OPD)', icon: 'arrow_forward' }, { value: 'move:pending', label: 'ย้อนไปรอดำเนินการ', icon: 'undo' });
     if (status === 'with_doctor') acts.push({ value: 'move:waiting_payment', label: 'ส่งชำระเงิน (จัดคิว)', icon: 'arrow_forward' }, { value: 'move:waiting_doctor', label: 'ย้อนไปรอพบแพทย์', icon: 'undo' });
     if (status === 'waiting_payment') acts.push({ value: 'move:with_doctor', label: 'ย้อนไปพบแพทย์', icon: 'undo' });
@@ -2730,10 +2786,10 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       if (st === 'waiting_payment' || isAdmin()) opts.push({ value: 'edit', label: 'แก้ไข', icon: 'edit' });
       opts.push({ value: 'opd', label: 'ดูใบ OPD', icon: 'description' }, { value: 'receipt', label: 'ดูใบเสร็จ', icon: 'receipt_long' });
       if (st === 'completed' && isAdmin()) opts.push({ value: 'delete', label: 'ลบ', icon: 'delete', danger: true });
-    } else if (st === 'pending' || st === 'waiting_doctor') {
+    } else if (st === 'none' || st === 'pending' || st === 'waiting_doctor') {
       opts.push({ value: 'edit', label: r.opdCreated ? 'แก้ไขใบ OPD' : 'สร้างใบ OPD', icon: 'edit_note' });
       if (r.opdCreated) opts.push({ value: 'opd', label: 'พิมพ์ใบ OPD', icon: 'print' });
-      visitMoveActions(st, false).forEach(function (a) { opts.push(a); });
+      visitMoveActions(st, false, !(r.withdrawItems && r.withdrawItems.length)).forEach(function (a) { opts.push(a); });
       opts.push({ value: 'history', label: 'ดูประวัติการรักษา', icon: 'history' });
     } else if (st === 'awaiting_patient') opts.push({ value: 'edit', label: 'แก้ไข', icon: 'edit' }); // no step moves until the profile is added
     else opts.push({ value: 'history', label: 'ดูประวัติการรักษา', icon: 'history' });
@@ -2827,7 +2883,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     openModal('record', Object.assign({
       date: todayStr(), patientId: '', patientName: '', phone: '', patientNickname: '', serviceCategory: '', detail: '',
       salesId: '', useCanula: false, canulaAmount: 0,
-      amount: 0, otherAmount: 0, status: 'unpaid', visitStatus: 'pending', note: '', receiptNo: '',
+      amount: 0, otherAmount: 0, status: 'unpaid', visitStatus: 'none', note: '', receiptNo: '',
       opdImageFileId: '',
       _patientQuery: '', _patientSuggest: []
     }, emptyLineItemGroups()));
@@ -4195,17 +4251,13 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     // procedure is no longer active keeps its own option; a pre-หัตถการ record's
     // single amount shows as a fixed "(รายการเดิม)" line.
     var procedureRows = d.procedureItems.map(function (pr, i) {
-      var opts = [{ value: '', label: '— เลือกหัตถการ —' }].concat((state.master.procedures || []).map(function (x) {
-        return { value: x.id, label: (x.category ? x.category + ' · ' : '') + x.name + ' (' + (x.priceMode === 'rate' ? 'เรท ' + money(x.price) + ' / ' + (x.unit || 'หน่วย') + ' แรก' : money(x.price)) + ')' };
-      }));
-      if (pr.procId && pr.procId !== '__other__' && !opts.some(function (o) { return o.value === pr.procId; })) opts.push({ value: pr.procId, label: pr.name });
-      opts.push({ value: '__other__', label: 'อื่นๆ (ระบุเอง)' });
       var pp = 'procedureItems.' + i + '.';
+      var picker = procPickerHtml(pr, i);
       var left = pr.procId === '__other__'
-        ? '<div style="display:grid;grid-template-columns:120px minmax(0,1fr);gap:6px">' + bindSelect(pp + 'procId', opts) + '<input type="text" placeholder="ชื่อหัตถการ" value="' + esc(pr.name || '') + '" data-bind="' + pp + 'name" style="' + inputStyle + '"></div>'
+        ? '<div style="display:grid;grid-template-columns:120px minmax(0,1fr);gap:6px">' + picker + '<input type="text" placeholder="ชื่อหัตถการ" value="' + esc(pr.name || '') + '" data-bind="' + pp + 'name" style="' + inputStyle + '"></div>'
         : (!pr.procId && pr.name
           ? '<div style="font-size:13px;font-weight:600;display:flex;align-items:center;height:100%">' + esc(pr.name) + '</div>'
-          : bindSelect(pp + 'procId', opts));
+          : picker);
       // เรท: จำนวน (cc / ขวด) next to the หัตถการ; the amount follows the rate until typed over
       if (pr.priceMode === 'rate' && pr.procId !== '__other__') {
         left = '<div style="display:grid;grid-template-columns:minmax(0,1fr) 104px;gap:6px">' + left +
@@ -8238,7 +8290,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   // Records list filter: สถานะการรักษา (VisitStatus), not the payment status.
   var wdSalesOptions = function () { return [{ value: '', label: 'เซลล์ทั้งหมด' }].concat((state.master.sales || []).map(function (x) { return { value: x.id, label: x.name }; })); };
   // บันทึกการรักษา lists the customers who have arrived (รอพบแพทย์ onwards); จัดยาแล้ว belongs to จัดยา-เบิกยา / the board.
-  var recordsStatusOptions = function () { return [{ value: '', label: 'สถานะการรักษาทั้งหมด' }].concat(['awaiting_patient'].concat(VISIT_FLOW).map(function (v) { return { value: v, label: VISIT_STATUS_LABEL[v] }; })); };
+  var recordsStatusOptions = function () { return [{ value: '', label: 'สถานะการรักษาทั้งหมด' }].concat(['awaiting_patient', 'none'].concat(VISIT_FLOW).map(function (v) { return { value: v, label: VISIT_STATUS_LABEL[v] }; })); };
   var statusFilterOptions = function () { return [{ value: '', label: 'สถานะการรักษาทั้งหมด' }].concat(['awaiting_patient', 'dispensed'].concat(VISIT_FLOW).map(function (v) { return { value: v, label: VISIT_STATUS_LABEL[v] }; })); };
   var stockCatFilterOptions = function () { return [{ value: '', label: 'หมวดหมู่ทั้งหมด' }].concat((state.master.stockCategories || []).map(function (c) { return { value: c.name, label: c.name }; })); };
 
@@ -8315,7 +8367,8 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
           else if (v === 'logout') doLogout();
         });
         break;
-      case 'close-modal': case 'close-modal-bg': if (ev.target === el || action === 'close-modal') closeModal(); break;
+      // The treatment-record form (บันทึกการรักษา) closes only from its X / ยกเลิก — a click outside it must not lose the work.
+      case 'close-modal': case 'close-modal-bg': if (action === 'close-modal' || (ev.target === el && !(state.modal && state.modal.type === 'record'))) closeModal(); break;
       case 'save-modal': saveModal(); break;
       case 'save-record-pay': saveRecordModal(true, true); break;
       case 'save-record-complete': saveRecordModal(false, true); break;
@@ -8615,6 +8668,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   var DISPENSE_FIELD_RE = /^medicineItems\.(\d+)\.(qtyDispensed|qtyBig|qtyUsed|unitPrice|bigUnitPrice|unitMode)$/;
   document.addEventListener('input', function (ev) {
     var el = ev.target;
+    if (ev.isTrusted && el.getAttribute && el.getAttribute('data-med-pick') === 'proc') { openMedPicker(el); return; } // procedure box: no data-bind
     var bindPath = el.getAttribute && el.getAttribute('data-bind');
     if (!bindPath || !state.draft) return;
     if (ev.isTrusted && el.hasAttribute('data-med-pick')) openMedPicker(el); // typing narrows the list
@@ -8877,27 +8931,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       return;
     }
     var procPick = bindPath.match(/^procedureItems\.(\d+)\.procId$/);
-    if (procPick) {
-      var procLine = state.draft.procedureItems[Number(procPick[1])];
-      var proc = (state.master.procedures || []).filter(function (p) { return p.id === val; })[0];
-      if (procLine && proc) {
-        procLine.name = proc.name; procLine.price = proc.price;
-        if (proc.priceMode === 'rate') {
-          procLine.priceMode = 'rate'; procLine.unit = proc.unit; procLine.nextPrice = proc.nextPrice;
-          procLine.qty = Number(procLine.qty) > 0 ? procLine.qty : 1; procLine._amtTyped = false;
-          procLine.amount = procedureRateAmount(proc.price, proc.nextPrice, procLine.qty);
-        } else {
-          delete procLine.priceMode; delete procLine.unit; delete procLine.nextPrice; delete procLine.qty;
-          if (!procLine.amount) procLine.amount = proc.price;
-        }
-      } else if (procLine && val === '__other__') {
-        procLine.name = ''; procLine.price = 0;
-        delete procLine.priceMode; delete procLine.unit; delete procLine.nextPrice; delete procLine.qty;
-      }
-      render();
-      updateRecordPreview();
-      return;
-    }
+    if (procPick) { applyProcedurePick(Number(procPick[1]), val); return; }
     var promoPick = bindPath.match(PROMO_PICK_RE);
     if (promoPick) {
       var line = state.draft.promoItems[Number(promoPick[1])];
@@ -8956,6 +8990,10 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   });
   document.addEventListener('focusout', function (ev) {
     var el = ev.target;
+    if (el.getAttribute && el.getAttribute('data-med-pick') === 'proc') {
+      setTimeout(function () { if (document.activeElement !== el && document.body.contains(el)) el.value = el.getAttribute('data-proc-label') || ''; }, 250);
+      return;
+    }
     var bindPath = el.getAttribute && el.getAttribute('data-bind');
     if (!bindPath || !state.draft || !isMoneyBindPath(bindPath)) return;
     el.value = formatMoneyValue(getPath(state.draft, bindPath));
