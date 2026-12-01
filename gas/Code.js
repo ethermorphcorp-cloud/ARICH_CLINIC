@@ -1187,7 +1187,9 @@ function listPatients(token, opts) {
     var sheet = getSheet_(CONFIG.SHEETS.PATIENTS);
     var rows = getRows_(sheet);
     if (filters.q) rows = rows.filter(patientMatcher_(filters.q));
-    rows.sort(function (a, b) { return String(b.CreatedAt).localeCompare(String(a.CreatedAt)); });
+    // Highest HN number first (HN1023, HN1022, ...); profiles without an HN number go last, newest first.
+    var hnNum = function (p) { var m = /(\d+)/.exec(String(p.HN || '')); return m ? Number(m[1]) : -1; };
+    rows.sort(function (a, b) { return hnNum(b) - hnNum(a) || String(b.CreatedAt).localeCompare(String(a.CreatedAt)); });
     var page = paginate_(rows, opts.page, opts.pageSize);
     page.items = page.items.map(mapPatientOut_);
     return { ok: true, data: page };
@@ -1317,8 +1319,9 @@ function savePatient(token, patient) {
       var sheet = getSheet_(CONFIG.SHEETS.PATIENTS);
       var isNew = !patient.id;
       // A new profile always gets the next HN automatically; an existing one keeps (or is corrected to) the HN typed.
+      // The new one is the highest HN + 1 (read under the lock), so it cannot be taken — only a typed one is checked.
       var hn = isNew ? nextHn_() : String(patient.hn || '').trim();
-      if (hn) {
+      if (hn && !isNew) {
         var taken = getRows_(sheet).filter(function (p) { return String(p.HN || '').trim().toLowerCase() === hn.toLowerCase() && p.ID !== patient.id; })[0];
         if (taken) throw ValidationError_('เลข HN ' + hn + ' ซ้ำกับคนไข้ ' + taken.FirstName + ' ' + taken.LastName);
       }

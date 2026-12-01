@@ -783,6 +783,11 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
    * A write is tied to the button that started it (see busyKeys) and is never sent twice at once.
    */
   var CALL_RETRY_MS = 20000, CALL_GIVEUP_MS = 60000;
+  // Saves that can honestly run long (imports, backups, uploads, LINE) wait up to Apps Script's own 6-minute limit
+  // before giving up; every other save gives up after CALL_GIVEUP_MS like a read.
+  var SLOW_WRITE_MS = 380000;
+  var SLOW_WRITES = { backupData: 1, seedDemoData: 1, clearDemoData: 1, importStockCsv: 1, importPatientsCsv: 1, importRecordsCsv: 1, importWithdrawalsCsv: 1,
+    startResumableUpload: 1, uploadFileChunk: 1, setLogo: 1, setLoginImage: 1, setWithdrawalPhotos: 1, sendLineDailySummary: 1, checkLineSetup: 1 };
   function call(fnName) {
     var args = Array.prototype.slice.call(arguments, 1);
     var opts = {};
@@ -811,11 +816,16 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       }
       // Google now and then drops a request: it never reaches the server and no answer ever comes. A read (or login,
       // which only makes a new session) is sent once more after CALL_RETRY_MS, and given up after CALL_GIVEUP_MS so
-      // nothing spins forever. Whichever answer comes first wins. A save is never re-sent (it could save twice).
+      // nothing spins forever. Whichever answer comes first wins. A save is never re-sent (it could save twice): it only
+      // stops waiting, so the page is not left dimmed for good, and says to check before saving again; if its answer
+      // still turns up later, a toast says it was saved after all.
       var retryable = !write || fnName === 'login';
-      var done = false, tries = 0, timer = null;
+      var done = false, gaveUp = false, tries = 0, timer = null;
       var finish = function (ok, v) {
-        if (done) return;
+        if (done) {
+          if (gaveUp && write && ok && !(v && v.ok === false)) { swrClear(); toast('success', 'รายการที่รอคำตอบก่อนหน้านี้บันทึกสำเร็จแล้ว'); }
+          return;
+        }
         done = true; clearTimeout(timer); setLoading(false, blocking); settle();
         if (ok) resolve(v); else reject(v);
       };
@@ -827,7 +837,12 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
         runner[fnName].apply(runner, args);
       };
       attempt();
-      if (retryable) {
+      if (!retryable) {
+        timer = setTimeout(function () {
+          var e = new Error('ยังไม่ได้รับคำตอบจากเซิร์ฟเวอร์ กรุณาตรวจสอบรายการก่อนบันทึกซ้ำ'); e.timeout = true; e.unconfirmed = true;
+          finish(false, e); gaveUp = true;
+        }, SLOW_WRITES[fnName] ? SLOW_WRITE_MS : CALL_GIVEUP_MS);
+      } else {
         timer = setTimeout(function () {
           if (done) return;
           attempt();
@@ -2246,9 +2261,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
 
   function newPatientModal() {
     openModal('patient', { hn: '', firstName: '', lastName: '', nickname: '', phone: '', dob: '', gender: 'female', email: '', photoFileId: '', _previewId: '', _previewHn: '' });
-    call('getNextPatientId', session.token, gsOpts({ quiet: true })).then(function (res) {
-      if (res.ok && state.draft && !state.draft.id) { state.draft._previewId = res.data; render(); }
-    });
+    // Only the HN preview is shown on a new profile (the รหัสคนไข้ field appears when editing), so only that is fetched.
     call('getNextHn', session.token, gsOpts({ quiet: true })).then(function (res) {
       if (res.ok && state.draft && !state.draft.id) { state.draft._previewHn = res.data; render(); }
     });
