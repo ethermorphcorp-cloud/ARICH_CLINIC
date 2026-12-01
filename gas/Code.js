@@ -578,6 +578,30 @@ function getRows_(sheet) {
   return rows;
 }
 
+/**
+ * Like getRows_ but reads only the named columns (one column read each), for frequent calls that need a few fields of a
+ * wide sheet. The first name must be the ID column: a row whose ID is empty is skipped, as getRows_ does with column A.
+ * A name missing from the header row comes back as ''.
+ */
+function getColumns_(sheet, names) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+  var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  var cols = names.map(function (n) {
+    var c = headers.indexOf(n);
+    return c < 0 ? null : sheet.getRange(2, c + 1, lastRow - 1, 1).getValues();
+  });
+  var rows = [];
+  for (var r = 0; r < lastRow - 1; r++) {
+    var id = cols[0] ? cols[0][r][0] : '';
+    if (id === '' || id === null) continue;
+    var obj = { _row: r + 2 };
+    names.forEach(function (n, i) { obj[n] = cols[i] ? cols[i][r][0] : ''; });
+    rows.push(obj);
+  }
+  return rows;
+}
+
 function findRowIndexById_(sheet, idCol, id) {
   var rows = getRows_(sheet);
   for (var i = 0; i < rows.length; i++) {
@@ -935,6 +959,13 @@ function requireAuth_(token, level) {
 function getCurrentUser(token) {
   var session = requireAuth_(token, 'staff');
   return { ok: true, user: session };
+}
+
+/** Opening the app with a saved session: the user and the master data in one round trip (was getCurrentUser, then
+ *  getMasterData). Fails like getCurrentUser on an expired session. */
+function getBootstrap(token) {
+  var session = requireAuth_(token, 'staff');
+  return { ok: true, user: session, data: getMasterData(token).data };
 }
 
 /**
@@ -5172,7 +5203,8 @@ function getQueueAlerts(token) {
   return safeCall_(function () {
     requireAuth_(token, 'staff');
     var list = [];
-    getRows_(getSheet_(CONFIG.SHEETS.RECORDS)).forEach(function (r) {
+    // Called on every screen change: reads only the 5 columns it needs, not all ~80 (with their JSON) of every record.
+    getColumns_(getSheet_(CONFIG.SHEETS.RECORDS), ['RID', 'PatientName', 'Status', 'VisitStatus', 'QueueDoctor']).forEach(function (r) {
       if (r.Status === 'cancelled' || visitStatusOf_(r) !== 'waiting_payment') return;
       list.push({ id: r.RID, queue: Number(r.QueueDoctor) || null, patientName: r.PatientName });
     });
@@ -6451,6 +6483,41 @@ function getPhotoUrl(token, fileId) {
     if (!fileId) return { ok: true, data: '' };
     var blob = DriveApp.getFileById(fileId).getBlob();
     return { ok: true, data: 'data:' + blob.getContentType() + ';base64,' + Utilities.base64Encode(blob.getBytes()) };
+  });
+}
+
+/**
+ * Small previews for photo grids (รูป Before/After, รูปยาที่เบิก), many in one call: { fileId: dataUri | '' }.
+ * Drive's own thumbnail (~220 px, a few KB) instead of the full photo (1600 px, hundreds of KB) the grids used to
+ * fetch one by one; the full photo is only fetched (getPhotoUrl) when one is opened. A thumbnail is cached 6h per
+ * file (a file's content never changes — a new photo is a new file). A photo uploaded seconds ago may have no
+ * thumbnail yet: the full photo is sent instead and not cached, so the next look gets the thumbnail.
+ */
+var PHOTO_THUMB_PREFIX_ = 'THUMB_V1_';
+function getPhotoThumbs(token, fileIds) {
+  return safeCall_(function () {
+    requireAuth_(token, 'staff');
+    var ids = (Array.isArray(fileIds) ? fileIds : []).map(String).filter(Boolean).slice(0, 40);
+    var cache = CacheService.getScriptCache();
+    var hit = ids.length ? cache.getAll(ids.map(function (id) { return PHOTO_THUMB_PREFIX_ + id; })) : {};
+    var out = {}, put = {};
+    var toUri = function (b) { return 'data:' + (b.getContentType() || 'image/png') + ';base64,' + Utilities.base64Encode(b.getBytes()); };
+    ids.forEach(function (id) {
+      var key = PHOTO_THUMB_PREFIX_ + id;
+      if (hit[key] != null) { out[id] = hit[key]; return; }
+      var file;
+      try { file = DriveApp.getFileById(id); } catch (e) { out[id] = ''; return; }
+      var thumb = null;
+      try { thumb = file.getThumbnail(); } catch (e) { thumb = null; }
+      if (thumb) {
+        out[id] = toUri(thumb);
+        if (out[id].length < 90000) put[key] = out[id]; // CacheService holds up to 100 KB per entry
+      } else {
+        try { out[id] = toUri(file.getBlob()); } catch (e) { out[id] = ''; }
+      }
+    });
+    if (Object.keys(put).length) { try { cache.putAll(put, CONFIG.CACHE.MASTER_DATA_TTL); } catch (e) { /* cache full — fetched live next time */ } }
+    return { ok: true, data: out };
   });
 }
 

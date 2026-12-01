@@ -1464,7 +1464,9 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     });
   }
 
-  function afterLogin() {
+  /** master: the master data when it came with getBootstrap (opening with a saved session) — otherwise fetched here.
+   *  listsStarted: the caller already asked for the patient / stock picker lists. */
+  function afterLogin(master, listsStarted) {
     // Round 18 item 2: Dashboard is now admin-only (see NAV's `adminOnly`
     // flags) — a staff session can't land on a screen its own sidebar never
     // shows a button for, so it lands on the first screen it IS allowed to
@@ -1474,7 +1476,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     state.screen = isAdmin() ? 'dash' : allowedNav()[0].id;
     // บันทึกการรักษา opens on the doctor's list for staff (พบแพทย์), on everything for admin.
     state.records.visitStatus = isAdmin() ? '' : 'with_doctor';
-    call('getMasterData', session.token, gsOpts({ quiet: true })).then(function (res) {
+    (master ? Promise.resolve({ ok: true, data: master }) : call('getMasterData', session.token, gsOpts({ quiet: true }))).then(function (res) {
       if (res.ok) state.master = res.data;
       relabelStockCache();
       render();
@@ -1496,12 +1498,15 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     });
     // Seed the dropdown/suggestion caches once on first load; they're only
     // re-fetched later when the underlying patient/stock data changes.
-    refreshPatientsSuggestCache();
-    refreshStockSuggestCache();
+    if (!listsStarted) {
+      refreshPatientsSuggestCache();
+      refreshStockSuggestCache();
+    }
   }
   function refreshPatientsSuggestCache() {
     return call('listAllPatientsLite', session.token, gsOpts({ quiet: true })).then(function (res) {
-      if (res.ok) { state.suggestCache.patients = res.data; render(); }
+      // at startup it can arrive before the user is known — the app is drawn once getBootstrap answers
+      if (res.ok) { state.suggestCache.patients = res.data; if (session.user) render(); }
     });
   }
   /** Round 15 item 1.2: "ชื่อเล่น" suffix — e.g. " (แนน)" — for a patientId,
@@ -1547,6 +1552,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   }
   function resetToLogin() {
     swrClear(); // nothing of this session's data stays in memory
+    fullPhotoUrls = {};
     clearSession();
     state.screen = 'login'; state.master = null;
     state.pcheck.list = null; state.pcheck.pending = 0;
@@ -3004,11 +3010,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       var baIds = (res.data.beforePhotoIds || []).concat(res.data.afterPhotoIds || []);
       if (baIds.length) {
         state.records.photoUrls = state.records.photoUrls || {};
-        var pending = baIds.filter(function (pid) { return state.records.photoUrls[pid] === undefined; });
-        pending.forEach(function (pid) {
-          state.records.photoUrls[pid] = null;
-          call('getPhotoUrl', session.token, pid, gsOpts({ quiet: true })).then(function (pr) { state.records.photoUrls[pid] = pr.data || ''; renderRecordPanel(); }, function () { state.records.photoUrls[pid] = ''; renderRecordPanel(); });
-        });
+        loadPhotoThumbs(state.records.photoUrls, baIds, renderRecordPanel);
       }
       // Round 14 item 1.7 — fetch the OPD photo (if any) for display in the panel.
       if (res.data.opdImageFileId) {
@@ -3042,6 +3044,34 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   function openPhotoLightbox(url, alt) {
     if (!url) return;
     Swal.fire({ imageUrl: url, imageAlt: alt || 'รูปภาพ', showConfirmButton: false, showCloseButton: true, background: 'transparent', width: 'auto', padding: '8px' });
+  }
+
+  /* ---- Photo grids show small previews (getPhotoThumbs: Drive's thumbnail, all of a grid in one call); the full photo
+   * is fetched only when one is opened, and kept in memory for this session (never localStorage — patient photos). ---- */
+  var fullPhotoUrls = {};
+  /** Fills store[id] for the ids not asked for yet: null while loading, then the preview's data URI ('' = none). */
+  function loadPhotoThumbs(store, ids, onDone) {
+    var need = (ids || []).filter(function (id) { return id && store[id] === undefined; });
+    if (!need.length) return;
+    need.forEach(function (id) { store[id] = null; });
+    call('getPhotoThumbs', session.token, need, gsOpts({ quiet: true })).then(function (res) {
+      var got = res.data || {};
+      need.forEach(function (id) { store[id] = got[id] || ''; });
+      onDone();
+    }, function () { need.forEach(function (id) { store[id] = ''; }); onDone(); });
+  }
+  /** Opens a photo by file ID: the preview straight away (thumbUrl), swapped for the full photo once it arrives. */
+  function openPhotoById(fileId, thumbUrl, alt) {
+    if (!fileId) return;
+    var full = fullPhotoUrls[fileId];
+    openPhotoLightbox(full || thumbUrl, alt);
+    if (full || !thumbUrl) return;
+    call('getPhotoUrl', session.token, fileId, gsOpts({ quiet: true })).then(function (r) {
+      if (!r.data) return;
+      fullPhotoUrls[fileId] = r.data;
+      var img = Swal.isVisible() && Swal.getImage();
+      if (img && img.getAttribute('src') === thumbUrl) img.src = r.data;
+    });
   }
   /** Round 16 item 3: the actual inner-content builder, split out of
    *  recordPanelTemplate() so renderRecordPanel() can patch just this HTML
@@ -3479,11 +3509,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   var BA_LABELS = { before: 'รูป Before', after: 'รูป After' };
   function loadRecordPhotoUrls(ids) {
     state.records.photoUrls = state.records.photoUrls || {};
-    (ids || []).forEach(function (id) {
-      if (state.records.photoUrls[id] !== undefined) return;
-      state.records.photoUrls[id] = null; // loading
-      call('getPhotoUrl', session.token, id, gsOpts({ quiet: true })).then(function (r) { state.records.photoUrls[id] = r.data || ''; render(); }, function () { state.records.photoUrls[id] = ''; render(); });
-    });
+    loadPhotoThumbs(state.records.photoUrls, ids, render);
   }
   function baPhotoBlock(d, tag) {
     var ids = d[tag + 'PhotoIds'] || [], urls = state.records.photoUrls || {};
@@ -6004,11 +6030,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
    * add / remove is saved straight away. ---- */
   var WD_PHOTO_MAX = 8;
   function loadWdPhotoUrls(ids) {
-    (ids || []).forEach(function (id) {
-      if (state.withdraw.photoUrls[id] !== undefined) return;
-      state.withdraw.photoUrls[id] = null; // loading
-      call('getPhotoUrl', session.token, id, gsOpts({ quiet: true })).then(function (r) { state.withdraw.photoUrls[id] = r.data || ''; render(); }, function () { state.withdraw.photoUrls[id] = ''; render(); });
-    });
+    loadPhotoThumbs(state.withdraw.photoUrls, ids, render);
   }
   function wdPhotoBlock(d) {
     var ids = d.photoIds || [];
@@ -8425,7 +8447,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       case 'toggle-day-section': toggleDaySection(arg); break;
       case 'record-panel-receipt': issueReceiptAction(arg); break;
       case 'print-opd-sheet': printOpdSheetAction(arg); break;
-      case 'panel-photo-view': openPhotoLightbox((state.records.photoUrls || {})[arg], el.getAttribute('data-title') || 'รูปภาพ'); break;
+      case 'panel-photo-view': openPhotoById(arg, (state.records.photoUrls || {})[arg], el.getAttribute('data-title') || 'รูปภาพ'); break;
       case 'record-panel-edit': closeRecordPanel(); editRecordModal(arg); break;
       case 'records-page': state.records.page = Number(arg); render(); loadRecords(); break;
       case 'rec-view': state.records.view = arg; render(); if (arg === 'calendar' && !state.records.calData) loadCalendar(); break;
@@ -8478,7 +8500,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       case 'pick-opd-photo': pickOpdPhoto(); break;
       case 'ba-photo-add': pickBaPhoto(arg); break;
       case 'ba-photo-remove': removeBaPhoto(arg); break;
-      case 'ba-photo-view': { var bap = String(arg).split(':'); openPhotoLightbox((state.records.photoUrls || {})[(state.draft[bap[0] + 'PhotoIds'] || [])[Number(bap[1])]], BA_LABELS[bap[0]]); break; }
+      case 'ba-photo-view': { var bap = String(arg).split(':'), bapId = (state.draft[bap[0] + 'PhotoIds'] || [])[Number(bap[1])]; openPhotoById(bapId, (state.records.photoUrls || {})[bapId], BA_LABELS[bap[0]]); break; }
       case 'add-medicine-other-row': state.draft.medicineItems.push(newDispenseLine(true)); render(); break;
       case 'remove-opd-photo': removeOpdPhoto(); break;
       case 'new-stock': newStockModal(); break;
@@ -8533,7 +8555,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       case 'new-withdraw': newWithdrawModal(); break;
       case 'wd-photo-add': pickWdPhoto(); break;
       case 'wd-photo-remove': removeWdPhoto(Number(arg)); break;
-      case 'wd-photo-view': openPhotoLightbox(state.withdraw.photoUrls[arg], 'รูปยาที่เบิก'); break;
+      case 'wd-photo-view': openPhotoById(arg, state.withdraw.photoUrls[arg], 'รูปยาที่เบิก'); break;
       case 'wd-photos-open': { var wdg = ((state.withdraw.list && state.withdraw.list.items) || []).filter(function (x) { return x.id === arg; })[0]; if (wdg) openWdPhotos(wdg); break; }
       case 'withdraw-to-record': withdrawToRecord(arg); break;
       case 'report-tab': reportTab(arg); break;
@@ -9028,8 +9050,12 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   /* ---------------------------------------------------------------- */
   function init() {
     if (session.token) {
-      call('getCurrentUser', session.token, gsOpts({ quiet: true })).then(function (res) {
-        if (res.ok) { session.user = res.user; afterLogin(); }
+      // The user + master data come in one call; the picker lists are asked for at the same time instead of after it.
+      // With an expired session these fail quietly and getBootstrap sends the user to the login form.
+      refreshPatientsSuggestCache().catch(function () {});
+      refreshStockSuggestCache().catch(function () {});
+      call('getBootstrap', session.token, gsOpts({ quiet: true })).then(function (res) {
+        if (res.ok) { session.user = res.user; afterLogin(res.data, true); }
         else { resetToLogin(); }
       }, function (err) {
         if (err && err.timeout) state.loginError = err.message; // shown on the login form
