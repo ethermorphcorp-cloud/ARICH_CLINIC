@@ -782,6 +782,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
    * the top loading bar; failures show a toast automatically unless opts.quiet.
    * A write is tied to the button that started it (see busyKeys) and is never sent twice at once.
    */
+  var CALL_RETRY_MS = 20000, CALL_GIVEUP_MS = 60000;
   function call(fnName) {
     var args = Array.prototype.slice.call(arguments, 1);
     var opts = {};
@@ -808,10 +809,34 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
         reject(new Error('google.script.run ไม่พร้อมใช้งาน (ต้องรันผ่าน Apps Script Web App)'));
         return;
       }
-      var runner = google.script.run
-        .withSuccessHandler(function (res) { setLoading(false, blocking); settle(); resolve(res); })
-        .withFailureHandler(function (err) { setLoading(false, blocking); settle(); reject(err); });
-      runner[fnName].apply(runner, args);
+      // Google now and then drops a request: it never reaches the server and no answer ever comes. A read (or login,
+      // which only makes a new session) is sent once more after CALL_RETRY_MS, and given up after CALL_GIVEUP_MS so
+      // nothing spins forever. Whichever answer comes first wins. A save is never re-sent (it could save twice).
+      var retryable = !write || fnName === 'login';
+      var done = false, tries = 0, timer = null;
+      var finish = function (ok, v) {
+        if (done) return;
+        done = true; clearTimeout(timer); setLoading(false, blocking); settle();
+        if (ok) resolve(v); else reject(v);
+      };
+      var attempt = function () {
+        tries++;
+        var runner = google.script.run
+          .withSuccessHandler(function (res) { finish(true, res); })
+          .withFailureHandler(function (err) { finish(false, err); });
+        runner[fnName].apply(runner, args);
+      };
+      attempt();
+      if (retryable) {
+        timer = setTimeout(function () {
+          if (done) return;
+          attempt();
+          timer = setTimeout(function () {
+            var e = new Error('เซิร์ฟเวอร์ตอบช้า กรุณาลองใหม่อีกครั้ง'); e.timeout = true;
+            finish(false, e);
+          }, CALL_GIVEUP_MS - CALL_RETRY_MS);
+        }, CALL_RETRY_MS);
+      }
     }).then(function (res) {
       if (res && res.ok === false) {
         if (!opts.quiet) toast('error', res.message || 'เกิดข้อผิดพลาด');
@@ -1450,7 +1475,10 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
           state.master.logoUrl = r.data; render();
         });
       }
-    }, function () { render(); });
+    }, function (err) {
+      render();
+      toast('error', (err && err.timeout) ? 'โหลดข้อมูลตั้งต้นไม่สำเร็จ กรุณารีเฟรชหน้า' : ((err && err.message) || 'โหลดข้อมูลไม่สำเร็จ'));
+    });
     // Seed the dropdown/suggestion caches once on first load; they're only
     // re-fetched later when the underlying patient/stock data changes.
     refreshPatientsSuggestCache();
@@ -8952,11 +8980,16 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       call('getCurrentUser', session.token, gsOpts({ quiet: true })).then(function (res) {
         if (res.ok) { session.user = res.user; afterLogin(); }
         else { resetToLogin(); }
-      }, resetToLogin);
+      }, function (err) {
+        if (err && err.timeout) state.loginError = err.message; // shown on the login form
+        resetToLogin();
+      });
     } else {
       render();
     }
   }
+  // Tells the GitHub page that frames the app (docs/index.html) that the app arrived, so it stops its reload watchdog.
+  try { if (window.top !== window) window.top.postMessage({ arich: 'ready' }, '*'); } catch (e) { /* not framed / blocked */ }
   init();
 })();
 </script></body></html>
