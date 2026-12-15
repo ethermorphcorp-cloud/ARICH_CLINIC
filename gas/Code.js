@@ -1161,10 +1161,12 @@ function cacheRemoveBig_(key) {
  * doctors, sales staff, treatment categories, stock categories, clinic info,
  * and (admin only) the staff list. Cached in CacheService for CONFIG.CACHE.MASTER_DATA_TTL
  * seconds; invalidated by invalidateMasterCache_() whenever underlying sheets change.
+ * fresh (the รีเฟรช button) skips the cached copy and replaces it: an edit made straight in the Google Sheet
+ * never invalidates a cache.
  */
-function getMasterData(token) {
+function getMasterData(token, fresh) {
   var session = requireAuth_(token, 'staff');
-  var raw = cacheGetBig_(CONFIG.CACHE.MASTER_DATA_KEY);
+  var raw = fresh ? null : cacheGetBig_(CONFIG.CACHE.MASTER_DATA_KEY);
   var data;
   if (raw) {
     data = JSON.parse(raw);
@@ -1233,16 +1235,16 @@ function invalidateMasterCache_() {
  * Stored in chunks (cachePutBig_), so a list past CacheService's 100 KB per
  * entry is still cached.
  */
-function listAllPatientsLite(token) {
+function listAllPatientsLite(token, fresh) {
   return safeCall_(function () {
     requireAuth_(token, 'staff');
-    return { ok: true, data: patientsLite_() };
+    return { ok: true, data: patientsLite_(fresh) };
   });
 }
 /** [{id, hn, firstName, lastName, nickname, phone}] of every patient, from the cache (read from the sheet when it is not
- *  there). Every patient write in the app calls invalidatePatientsLiteCache_(). */
-function patientsLite_() {
-  var raw = cacheGetBig_(CONFIG.CACHE.PATIENTS_LITE_KEY);
+ *  there, or `fresh`). Every patient write in the app calls invalidatePatientsLiteCache_(). */
+function patientsLite_(fresh) {
+  var raw = fresh ? null : cacheGetBig_(CONFIG.CACHE.PATIENTS_LITE_KEY);
   if (raw) return JSON.parse(raw);
   var rows = getRows_(getSheet_(CONFIG.SHEETS.PATIENTS));
   var data = rows.map(function (p) { return { id: p.ID, hn: p.HN || '', firstName: p.FirstName, lastName: p.LastName, nickname: p.Nickname || '', phone: p.Phone }; });
@@ -1253,10 +1255,10 @@ function invalidatePatientsLiteCache_() {
   cacheRemoveBig_(CONFIG.CACHE.PATIENTS_LITE_KEY);
 }
 
-function listAllStockLite(token) {
+function listAllStockLite(token, fresh) {
   return safeCall_(function () {
     requireAuth_(token, 'staff');
-    var raw = cacheGetBig_(CONFIG.CACHE.STOCK_LITE_KEY);
+    var raw = fresh ? null : cacheGetBig_(CONFIG.CACHE.STOCK_LITE_KEY);
     if (raw) return { ok: true, data: JSON.parse(raw) };
     var rows = getRows_(getSheet_(CONFIG.SHEETS.STOCK));
     var ovrByItem = stockPriceOverridesByItem_();
@@ -6289,7 +6291,9 @@ function getDashboardData(token, opts) {
     // most likely to be felt as "slow" once Records passes 5000+ rows.
     // Cached per date range; see dashboardCacheVersion_ above for why this
     // is safe to serve for up to DASH_TTL without going stale after a
-    // relevant write.
+    // relevant write. opts.fresh (the รีเฟรช button) drops every cached range:
+    // rows edited straight in the Google Sheet never bump the version.
+    if (opts.fresh) bumpDashboardCacheVersion_();
     var cache = CacheService.getScriptCache();
     var cacheKey = CONFIG.CACHE.DASH_KEY_PREFIX + dashboardCacheVersion_() + '_' + dateFrom + '_' + dateTo;
     var cachedData = cache.get(cacheKey);
