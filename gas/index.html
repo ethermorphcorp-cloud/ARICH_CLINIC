@@ -976,7 +976,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     // app load and only re-fetched after a save/delete touches that entity.
     suggestCache: { patients: null, stock: null },
     modal: null, draft: null, portal: null,
-    dash: { data: null, period: '30d', from: dashPeriodRange('30d')[0], to: todayStr() }, // period '' = dates picked by hand
+    dash: { days: null, data: null, period: '30d', from: dashPeriodRange('30d')[0], to: todayStr() }, // period '' = dates picked by hand
     // Round 15 item 4: "searchSuggest"/"orderSearchSuggest" hold the current
     // suggest-dropdown items for each screen's search box (see SEARCH_SCOPES
     // below) — typing only populates these; the table itself only reloads
@@ -1301,19 +1301,21 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
 
   /** ภาพรวม: the four headline numbers, then รายได้ / รายจ่าย by category on two tabs. */
   function mDashTemplate() {
-    var D = state.dash.data;
     var range = '<div class="m-periods">' + dashPeriodButtons() + '</div><div class="m-row">' +
       '<input type="date" id="dashFrom" value="' + esc(state.dash.from) + '" class="m-select" data-action-change="dash-range">' +
       '<span class="m-to">ถึง</span>' +
       '<input type="date" id="dashTo" value="' + esc(state.dash.to) + '" class="m-select" data-action-change="dash-range"></div>';
-    if (!D) return range + mLoading();
+    return range + '<div id="dashBody">' + mDashBodyHtml() + '</div>';
+  }
+  function mDashBodyHtml() {
+    var D = state.dash.data;
+    if (!D) return mLoading();
     var s = D.stats, tab = state.dash.mTab || 'rev';
     var kpi = function (icon, label, value, sub) {
       return '<div class="card m-kpi"><span class="ms">' + icon + '</span><div class="lb">' + esc(label) + '</div><div class="vl">' + value + '</div>' + (sub ? '<div class="sb">' + sub + '</div>' : '') + '</div>';
     };
     var rows = tab === 'rev' ? D.revenueByType : D.expenseByCategory;
-    return range +
-      '<div class="m-kpis">' +
+    return '<div class="m-kpis">' +
         kpi('payments', 'รายได้รวม', money(s.totalRevenue)) +
         kpi('receipt_long', 'ค่าใช้จ่ายรวม', money(s.totalExpense)) +
         kpi('trending_up', 'กำไรสุทธิ', money(s.profit), 'กำไร ' + pctLabel(s.profitPct)) +
@@ -1563,6 +1565,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     clearSession();
     state.screen = 'login'; state.master = null;
     state.pcheck.list = null; state.pcheck.pending = 0;
+    state.dash.days = null; state.dash.data = null; state.dash.seq = (state.dash.seq || 0) + 1;
     render();
   }
 
@@ -2002,20 +2005,102 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       return '<button type="button" class="period-btn' + (on ? ' active' : '') + '" aria-pressed="' + on + '" data-action="dash-period" data-arg="' + p[0] + '">' + p[1] + '</button>';
     }).join('');
   }
-  /** fresh: read the sheets again instead of the server's 30-minute cache. */
-  function loadDash(fresh) {
-    var S = state.dash, seq = S.seq = (S.seq || 0) + 1;
+  /* DASH-CALC */
+  /** "yyyy-MM-dd" n days later (or earlier). */
+  function dateShift(d, n) { var p = String(d).split('-'); return new Date(Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2]) + n)).toISOString().slice(0, 10); }
+  /**
+   * The dashboard for from–to out of the per-day totals of getDashboardDays (the fields are listed at dashDays_ in Code.js):
+   * รายได้คลินิก = ยอดรับชำระ − ซื้อยาเพิ่ม · รายได้ยา = what the clinic takes in for every ยา line · รายได้รวม = both ·
+   * ค่าใช้จ่ายคลินิก = ค่าใช้จ่าย + จัดซื้อ · ค่าต้นทุนยา = ราคาทุน of the ยา lines + ยาทาน ·
+   * ค่าใช้จ่ายรวม = ค่าใช้จ่ายคลินิก + ค่าต้นทุนยา + ค่าหมอ + ค่าคอมเซลล์ + ส่วนต่างคืนเซลล์ · กำไรสุทธิ = รายได้รวม − ค่าใช้จ่ายรวม.
+   */
+  function dashCompute(days, from, to, today) {
+    var r2 = function (n) { return Math.round((Number(n) || 0) * 100) / 100; };
+    var NUMS = ['cr', 'mp', 'or', 'oc', 'proc', 'promo', 'canula', 'ds', 'ss', 'mr', 'mc', 'rf', 'ord'], MAPS = ['exp', 'doc', 'sal', 'prm'];
+    var sum = function (map) { var n = 0; for (var k in map || {}) n += map[k]; return n; };
+    var t = { exp: {}, doc: {}, sal: {}, prm: {} }, patients = {};
+    NUMS.forEach(function (f) { t[f] = 0; });
+
+    // the last 12 calendar months ending this month, whatever the range
+    var monthlyTrend = [], monthAt = {}, y = Number(today.slice(0, 4)), m = Number(today.slice(5, 7));
+    for (var i = 11; i >= 0; i--) {
+      var key = new Date(Date.UTC(y, m - 1 - i, 1)).toISOString().slice(0, 7);
+      monthlyTrend.push(monthAt[key] = { month: key, revenue: 0, expense: 0 });
+    }
+    // every day of the range (at most its last 92), 0 when nothing happened
+    var clinicDaily = [], medicineDaily = [], dayAt = {}, first = dateShift(to, -91);
+    for (var d = first > from ? first : from; d <= to; d = dateShift(d, 1)) {
+      dayAt[d] = clinicDaily.length;
+      clinicDaily.push({ date: d, revenue: 0, expense: 0 }); medicineDaily.push({ date: d, revenue: 0, cost: 0 });
+    }
+
+    days.forEach(function (o) {
+      var n = function (f) { return o[f] || 0; };
+      var clinicIn = n('cr') - n('mp'), clinicOut = sum(o.exp) + n('ord') + n('ds') + n('ss') + n('oc'), medOut = n('mc') + n('rf');
+      var mo = monthAt[o.d.substring(0, 7)];
+      if (mo) { mo.revenue += clinicIn + n('mr'); mo.expense += clinicOut + medOut; }
+      if (o.d < from || o.d > to) return;
+      NUMS.forEach(function (f) { t[f] += n(f); });
+      MAPS.forEach(function (f) { for (var k in o[f] || {}) t[f][k] = (t[f][k] || 0) + o[f][k]; });
+      (o.pat || []).forEach(function (id) { patients[id] = true; });
+      var at = dayAt[o.d];
+      if (at === undefined) return;
+      clinicDaily[at].revenue = r2(clinicIn); clinicDaily[at].expense = r2(clinicOut);
+      medicineDaily[at].revenue = r2(n('mr')); medicineDaily[at].cost = r2(medOut);
+    });
+    clinicDaily.forEach(function (x) { x.profit = r2(x.revenue - x.expense); });
+    medicineDaily.forEach(function (x) { x.profit = r2(x.revenue - x.cost); });
+    monthlyTrend.forEach(function (x) {
+      x.revenue = r2(x.revenue); x.expense = r2(x.expense); x.profit = r2(x.revenue - x.expense);
+      x.profitPct = x.revenue > 0 ? (x.profit / x.revenue) * 100 : 0;
+    });
+
+    var clinicRevenue = r2(t.cr - t.mp), medRevenue = r2(t.mr), medCost = r2(t.mc + t.oc), clinicExpense = r2(sum(t.exp) + t.ord);
+    var totalRevenue = r2(clinicRevenue + medRevenue), totalExpense = r2(clinicExpense + medCost + t.ds + t.ss + t.rf), profit = r2(totalRevenue - totalExpense);
+
+    // รายได้ by kind: the slices add up to รายได้รวม (รายการอื่นๆ is the remainder)
+    var byType = {
+      'ค่าหัตถการ': t.proc, 'โปรโมชัน': t.promo, 'Canula': t.canula, 'ยาทาน': r2(t.or),
+      'รายการอื่นๆ': r2(clinicRevenue - t.proc - t.promo - t.canula - t.or), 'ยา (ราคาขาย)': medRevenue
+    };
+    Object.keys(byType).forEach(function (k) { if (!(byType[k] > 0)) delete byType[k]; });
+    var byExpense = Object.assign({}, t.exp);
+    [['จัดซื้อ', t.ord], ['ต้นทุนยา', medCost], ['ส่วนแบ่งแพทย์', t.ds], ['ส่วนแบ่งเซลล์', t.ss], ['ส่วนต่างคืนเซลล์', r2(t.rf)]].forEach(function (x) {
+      if (x[1] > 0) byExpense[x[0]] = (byExpense[x[0]] || 0) + x[1];
+    });
+    var chart = function (map) { return Object.keys(map).map(function (k) { return { label: k, value: map[k] }; }).sort(function (a, b) { return b.value - a.value; }); };
+    return {
+      period: { from: from, to: to },
+      stats: {
+        totalRevenue: totalRevenue, totalExpense: totalExpense, profit: profit, profitPct: totalRevenue > 0 ? (profit / totalRevenue) * 100 : 0,
+        customerCount: Object.keys(patients).length, customerRevenue: r2(t.cr), doctorShare: r2(t.ds), salesShare: r2(t.ss),
+        clinicRevenue: clinicRevenue, medRevenue: medRevenue, clinicExpense: clinicExpense, medCost: medCost, salesRefund: r2(t.rf)
+      },
+      clinicDaily: clinicDaily, medicineDaily: medicineDaily, monthlyTrend: monthlyTrend,
+      revenueByType: chart(byType), doctorRevenue: chart(t.doc), salesRevenue: chart(t.sal), expenseByCategory: chart(byExpense), promoRevenue: chart(t.prm)
+    };
+  }
+  /* /DASH-CALC */
+  /** state.dash.data for the picked range, out of the per-day totals held (state.dash.days). False when they are not here yet. */
+  function computeDash() {
+    var S = state.dash;
     if (S.period) { var r = dashPeriodRange(S.period); S.from = r[0]; S.to = r[1]; } // an app left open overnight moves to the new day
-    return call('getDashboardData', session.token, { dateFrom: S.from, dateTo: S.to, fresh: !!fresh }).then(function (res) {
-      if (seq !== S.seq) return; // another range was picked while this one was on its way
-      S.data = res.data; render();
+    if (!S.days || !S.from || !S.to) return false;
+    S.data = S.from <= S.to ? dashCompute(S.days, S.from, S.to, todayStr()) : dashCompute(S.days, S.to, S.from, todayStr());
+    return true;
+  }
+  /** Opening the screen / รีเฟรช: what is held shows at once, and the per-day totals are asked for again behind it.
+   *  fresh: the server reads the sheets again instead of its cached copy. */
+  function loadDash(fresh) {
+    if (computeDash()) render();
+    var seq = state.dash.seq = (state.dash.seq || 0) + 1;
+    return call('getDashboardDays', session.token, !!fresh).then(function (res) {
+      if (seq !== state.dash.seq) return; // a later request (or a logout) took over
+      state.dash.days = res.data.days; computeDash(); render();
     });
   }
-  /** A period button: the dates and a placeholder show at once, so old numbers never sit under the new dates. */
-  function pickDashPeriod(id) {
-    state.dash.period = id; state.dash.data = null;
-    loadDash(); render();
-  }
+  /** A period button: added up from what is held — no server call. */
+  function pickDashPeriod(id) { state.dash.period = id; computeDash(); render(); }
   function statCard(icon, label, value) {
     /* Round 12: uniform navy icon circles (matching the theme reference
        screenshot) instead of a per-card pastel tint — the icon glyph is
@@ -2242,13 +2327,16 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
         '</div></div>' + totals + '</div>';
   }
   function dashTemplate() {
-    var d = state.dash.data;
     var filter = '<div class="dash-filter"><div class="dash-periods">' + dashPeriodButtons() + '</div><div class="dash-dates">' +
         '<input type="date" id="dashFrom" aria-label="ตั้งแต่วันที่" value="' + esc(state.dash.from) + '" style="' + inputStyle + ';width:auto" data-action-change="dash-range">' +
         '<span style="color:var(--muted)">ถึง</span>' +
         '<input type="date" id="dashTo" aria-label="ถึงวันที่" value="' + esc(state.dash.to) + '" style="' + inputStyle + ';width:auto" data-action-change="dash-range">' +
       '</div></div>';
-    if (!d) return filter + skelDash();
+    return filter + '<div id="dashBody">' + dashBodyHtml() + '</div>';
+  }
+  function dashBodyHtml() {
+    var d = state.dash.data;
+    if (!d) return skelDash();
     var s = d.stats;
     var dailyNote = dailyRangeNote(d.clinicDaily);
     // รายได้รวมคลินิก = จากลูกค้า (รวมซื้อยาเพิ่ม) + จากเซลล์ (ยาเบิก ราคาทุน) ·
@@ -2269,8 +2357,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       dc('inventory_2', 'ค่าต้นทุนยา', money(s.medCost)) +
       dc('stethoscope', 'ค่าคอมหมอ', money(s.doctorShare)) +
       dc('badge', 'ค่าคอมเซลล์', money(s.salesShare), salesRefundSub(s));
-    return filter +
-      '<div class="dash-cards">' + cards + '</div>' +
+    return '<div class="dash-cards">' + cards + '</div>' +
       // Charts: รายเดือน (only months that have data) / รายได้ + รายจ่ายรายหมวดหมู่ / สัดส่วนส่วนแบ่งแพทย์ + ส่วนแบ่งเซลล์ + รายได้รายโปรโมชัน
       '<div style="display:flex;flex-direction:column;gap:14px">' +
         monthlyTrendChart((d.monthlyTrend || []).filter(function (m) { return (Number(m.revenue) || 0) || (Number(m.expense) || 0); })) +
@@ -2291,17 +2378,19 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
         '</div>' +
       '</div>';
   }
-  /** The server draws at most the range's last 92 days; a longer range says so (its totals then cover only those days, not the cards). */
+  /** The daily charts draw at most the range's last 92 days; a longer range says so (its totals then cover only those days, not the cards). */
   function dailyRangeNote(rows) {
     var first = rows && rows.length ? rows[0].date : '';
-    return first && state.dash.from && first > state.dash.from ? ' · แสดง ' + rows.length + ' วันล่าสุด (' + first + ' ถึง ' + rows[rows.length - 1].date + ')' : '';
+    return first && first > state.dash.data.period.from ? ' · แสดง ' + rows.length + ' วันล่าสุด (' + first + ' ถึง ' + rows[rows.length - 1].date + ')' : '';
   }
   function onDashRangeChange() {
     state.dash.from = document.getElementById('dashFrom').value;
     state.dash.to = document.getElementById('dashTo').value;
     state.dash.period = '';
     document.querySelectorAll('.period-btn.active').forEach(function (b) { b.classList.remove('active'); b.setAttribute('aria-pressed', 'false'); });
-    loadDash();
+    // the date boxes stay as they are: redrawing them would break off a date that is still being typed
+    var body = document.getElementById('dashBody');
+    if (computeDash() && body) body.innerHTML = isMobileView() ? mDashBodyHtml() : dashBodyHtml();
   }
 
   /* ================================================================== */
@@ -7692,7 +7781,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
         B.preview = null; B.selected = res.data.id;
         // everything the screens held is out of date now
         state.records.list = null; state.records.calData = null; state.withdraw.list = null; state.stock.list = null; state.deposits.list = null;
-        state.expense.list = null; state.expense.orders = null; state.report.data = null; state.board.data = null; state.dash.data = null;
+        state.expense.list = null; state.expense.orders = null; state.report.data = null; state.board.data = null; state.dash.days = null; state.dash.data = null;
         loadBackups();
         Swal.fire({ icon: 'success', title: 'Backup เสร็จแล้ว', text: res.data.fileName + ' (Sheet ID ' + res.data.spreadsheetId + ')' });
       });
@@ -8226,7 +8315,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       call('seedDemoData', session.token).then(function (res) {
         toast('success', res.message || 'สร้างข้อมูลตัวอย่างแล้ว');
         settingsData.doctors = null; settingsData.sales = null; settingsData.categories = null; settingsData.clinicInfo = null;
-        state.settings.staff = null; state.dash.data = null; state.patients.list = null; state.records.list = null;
+        state.settings.staff = null; state.dash.days = null; state.dash.data = null; state.patients.list = null; state.records.list = null;
         state.stock.list = null; state.expense.list = null; state.expense.orders = null;
         state.withdraw.list = null; state.report.data = null; state.stock.procedures = null; state.deposits.list = null;
         refreshMaster(); refreshPatientsSuggestCache(); refreshStockSuggestCache();
