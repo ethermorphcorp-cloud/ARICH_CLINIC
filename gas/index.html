@@ -5959,25 +5959,36 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
      (newOrderModal/addOrderLine/removeOrderLine/orderModalBody). ---- */
   function newStockUpdateModal() {
     // จำนวนรับเข้า is not typed here any more — stock comes in through เช็ครายการจัดซื้อ; this only records the count.
-    openModal('stockupdate', { date: todayStr(), note: '', items: [{ itemId: '', qtyIn: 0, qtyRemaining: 0 }] });
+    openModal('stockupdate', { date: todayStr(), note: '', items: [{ itemId: '', qtyIn: 0, qtyRemaining: 0, unitMode: 'small' }] });
   }
-  function addStockUpdateLine() { state.draft.items.push({ itemId: '', qtyIn: 0, qtyRemaining: 0 }); render(); }
+  function addStockUpdateLine() { state.draft.items.push({ itemId: '', qtyIn: 0, qtyRemaining: 0, unitMode: 'small' }); render(); }
   function removeStockUpdateLine(idx) { state.draft.items.splice(idx, 1); render(); }
+  function stockUpdateItem(it) { return it.itemId ? stockItemsOfType(state.stock.type).filter(function (s) { return s.id === it.itemId; })[0] : null; }
+  /** หน่วยย่อย / หน่วยใหญ่ of a count line (see unitModePicker). */
+  function stockUpdateUnitPicker(it, i) { return unitModePicker('items.' + i + '.unitMode', stockUpdateItem(it), it.unitMode); }
+  /** Under a count typed in หน่วยใหญ่: what it comes to in หน่วยย่อย, the unit stock is kept in. */
+  function stockUpdateCaption(it) {
+    var s = stockUpdateItem(it);
+    if (it.unitMode !== 'big' || !hasBigUnit(s)) return '';
+    return '= ' + esc((Math.round((Number(it.qtyRemaining) || 0) * Number(s.packSize) * 100) / 100).toLocaleString('en-US')) + ' ' + esc(s.unit || 'ชิ้น');
+  }
   function stockUpdateModalBody() {
     var d = state.draft;
     var typeLabel = stockPageLabel();
     var itemOpts = [{ value: '', label: '— เลือก' + typeLabel + ' —' }].concat(stockItemsOfType(state.stock.type, state.stock.type === 'medicine' ? state.stock.loc : '').map(function (s) { return { value: s.id, label: s.name + (s.category ? ' (' + s.category + ')' : '') }; }));
     var lines = d.items.map(function (it, i) {
-      return '<div class="supply-row">' +
-        '<div style="flex:1">' + bindSelect('items.' + i + '.itemId', itemOpts) + '</div>' +
-        '<input type="number" min="0" value="' + esc(it.qtyRemaining) + '" data-bind="items.' + i + '.qtyRemaining" style="' + inputStyle + ';width:110px" placeholder="จำนวนคงเหลือ">' +
-        '<button class="btn" data-action="remove-stock-update-line" data-arg="' + i + '"><span class="ms">close</span></button>' +
+      return '<div class="supply-row" style="flex-wrap:wrap;align-items:flex-start">' +
+        '<div style="flex:1 1 180px;min-width:0">' + bindSelect('items.' + i + '.itemId', itemOpts) + '</div>' +
+        '<div id="suUnit' + i + '" style="width:96px">' + stockUpdateUnitPicker(it, i) + '</div>' +
+        '<div style="width:110px"><input type="number" min="0" step="any" value="' + esc(it.qtyRemaining) + '" data-bind="items.' + i + '.qtyRemaining" style="' + inputStyle + '" placeholder="จำนวนคงเหลือ">' +
+          '<div id="suCap' + i + '" style="font-size:11px;color:var(--muted);margin-top:3px;min-height:14px">' + stockUpdateCaption(it) + '</div></div>' +
+        '<button class="btn" data-action="remove-stock-update-line" data-arg="' + i + '" style="width:40px;padding:8px 0;justify-content:center"><span class="ms">close</span></button>' +
       '</div>';
     }).join('');
     return modalHeader('อัพเดตสต๊อก' + typeLabel) +
       field('วันที่', bindInput('date', 'date')) +
       '<div style="margin-bottom:6px"><label style="font-size:12px;color:var(--text-2)">รายการ' + typeLabel + '</label></div>' +
-      '<div style="display:flex;gap:8px;font-size:11px;color:var(--muted);padding:0 0 4px"><span style="flex:1">' + typeLabel + '</span><span style="width:110px">' + (state.stock.type === 'medicine' ? 'จำนวนพร้อมใช้' : 'จำนวนคงเหลือ') + '</span><span style="width:38px"></span></div>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:0 8px;font-size:11px;color:var(--muted);padding:0 0 4px"><span style="flex:1 1 180px">' + typeLabel + '</span><span style="width:96px">หน่วย</span><span style="width:110px">' + (state.stock.type === 'medicine' ? 'จำนวนพร้อมใช้' : 'จำนวนคงเหลือ') + '</span><span style="width:40px"></span></div>' +
       lines + '<button class="btn" data-action="add-stock-update-line" style="margin-bottom:12px"><span class="ms">add</span> เพิ่มรายการ</button>' +
       field('หมายเหตุ', bindTextarea('note', 2)) + saveBtn();
   }
@@ -5985,6 +5996,9 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var d = state.draft;
     if (!d.items.length) { toast('error', 'กรุณาเพิ่มรายการสินค้าอย่างน้อย 1 รายการ'); return; }
     if (d.items.some(function (it) { return !it.itemId; })) { toast('error', 'กรุณาเลือกสินค้าให้ครบทุกรายการ'); return; }
+    // each line is the item's whole count, so "2 กล่อง" + "3 ขวด" as two lines would leave only the last one
+    var twice = d.items.filter(function (it, i) { return d.items.some(function (o, k) { return k < i && o.itemId === it.itemId; }); })[0];
+    if (twice) { toast('error', '"' + (stockUpdateItem(twice) || {}).name + '" ซ้ำกันหลายบรรทัด กรุณารวมเป็นบรรทัดเดียว (นับเป็นหน่วยย่อย)'); return; }
     call('saveStockUpdate', session.token, d).then(function () {
       toast('success', 'บันทึกอัพเดตสต๊อกแล้ว'); closeModal(); afterStockLogWrite();
     });
@@ -8863,6 +8877,18 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     if (state.modal && state.modal.type === 'payment') {
       if (/^payments\.\d+\.amount$/.test(bindPath)) { updatePayRemainder(); return; }
       if (/^payments\.\d+\.kind$/.test(bindPath) || bindPath === 'status') { render(); return; } // shows the เซลล์ / ระบุ field
+    }
+    var suLine = state.modal && state.modal.type === 'stockupdate' && bindPath.match(/^items\.(\d+)\.(itemId|qtyRemaining|unitMode)$/);
+    if (suLine) {
+      var suIt = state.draft.items[Number(suLine[1])];
+      if (suLine[2] === 'itemId') { // another item: its own unit choice, back to หน่วยย่อย when it has no หน่วยใหญ่
+        if (!hasBigUnit(stockUpdateItem(suIt))) suIt.unitMode = 'small';
+        var suUnit = document.getElementById('suUnit' + suLine[1]);
+        if (suUnit) suUnit.innerHTML = stockUpdateUnitPicker(suIt, Number(suLine[1]));
+      }
+      var suCap = document.getElementById('suCap' + suLine[1]);
+      if (suCap) suCap.innerHTML = stockUpdateCaption(suIt);
+      return;
     }
     var wdLoc = state.modal && state.modal.type === 'medwithdraw' && bindPath.match(/^lines\.(\d+)\.loc$/);
     if (wdLoc) { var wl = state.draft.lines[Number(wdLoc[1])]; wl.name = ''; render(); return; }

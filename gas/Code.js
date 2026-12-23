@@ -2907,7 +2907,7 @@ function importStockCsv(token, payload) {
    full schema rationale, and latestStockLogByItem_/resyncStockQtyFromLog_
    above for how Stock.Qty is kept in sync as a denormalized cache. ---- */
 
-/** payload: {date, note, items:[{itemId, qtyIn, qtyRemaining}]} — writes one StockLog row per item (all sharing date/note), then re-syncs Stock.Qty for every touched item. */
+/** payload: {date, note, items:[{itemId, qtyIn, qtyRemaining, unitMode?}]} (unitMode 'big': qtyRemaining is หน่วยใหญ่, kept as × PackSize หน่วยย่อย) — writes one StockLog row per item (all sharing date/note), then re-syncs Stock.Qty for every touched item. */
 function saveStockUpdate(token, payload) {
   return safeCall_(function () {
     var session = requireAuth_(token, 'admin');
@@ -2925,6 +2925,7 @@ function saveStockUpdate(token, payload) {
       if (!stockById[it.itemId]) throw ValidationError_('ไม่พบสินค้า (บรรทัดที่ ' + (i + 1) + ')');
       requireNumber_(it.qtyIn || 0, 'จำนวนรับเข้า (บรรทัดที่ ' + (i + 1) + ')', { min: 0 });
       requireNumber_(it.qtyRemaining, 'จำนวนคงเหลือ (บรรทัดที่ ' + (i + 1) + ')', { min: 0 });
+      if (it.unitMode === 'big' && !packSizeOf_(stockById[it.itemId])) throw ValidationError_('"' + stockById[it.itemId].Name + '" ไม่มีหน่วยใหญ่ (บรรทัดที่ ' + (i + 1) + ')');
     });
 
     var lock = LockService.getScriptLock();
@@ -2936,6 +2937,7 @@ function saveStockUpdate(token, payload) {
         var logId = 'SL' + nextSeq_('STOCKLOG', 5);
         var item = stockById[it.itemId];
         var qtyIn = Number(it.qtyIn) || 0, remaining = Number(it.qtyRemaining);
+        if (it.unitMode === 'big') remaining = round2_(remaining * packSizeOf_(item));
         // จำนวนออก = whatever left between the previous count (+ this receipt) and the new count.
         var qtyOut = Math.max(0, (Number(item.Qty) || 0) + qtyIn - remaining);
         appendRow_(logSheet, CONFIG.HEADERS.StockLog, stockLogRow_(session, logId, payload.date, item, 'update', qtyIn, qtyOut, remaining, payload.note));
