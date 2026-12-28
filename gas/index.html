@@ -6049,7 +6049,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       state.withdraw.list = res.data; state.withdraw.reloading = false; render();
     });
   }
-  /** The จัดการ menu of a withdrawal group: go to its record (or start one), and (admin) delete a line. */
+  /** The จัดการ menu of a withdrawal group: go to its record (or start one), edit the slip, its photos. */
   function wdGroupActions(g) {
     var acts = [];
     var firstRec = (g.lines.filter(function (w) { return w.recordId; })[0] || {}).recordId;
@@ -6071,12 +6071,12 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     wdCommonActions(g, acts);
     return acts;
   }
-  /** รูปยาที่เบิก, and (admin) deleting a line while the customer has not seen the doctor yet. */
+  /** แก้ไขใบจัดยา, รูปยาที่เบิก and ยกเลิกใบจัดยา. The slip is edited / cancelled whole, while it is still จัดยาแล้ว (server: openSlip_). */
   function wdCommonActions(g, acts) {
+    var open = visitStatusKey(g.visitStatus) === 'dispensed' && g.lines.every(function (w) { return w.recordId === g.lines[0].recordId; });
+    if (open) acts.push({ value: 'slip', label: 'แก้ไขใบจัดยา', icon: 'edit' });
     acts.push({ value: 'photos', label: 'รูปยาที่เบิก' + ((g.photoIds || []).length ? ' (' + g.photoIds.length + ')' : ''), icon: 'photo_camera' });
-    if (isAdmin()) g.lines.filter(function (w) { return w.recordStatus === 'dispensed' || w.recordStatus === 'pending' || w.recordStatus === 'waiting_doctor'; }).forEach(function (w) {
-      acts.push({ value: 'del:' + w.id, label: 'ลบ ' + w.itemName + ' ×' + w.qty, icon: 'delete', danger: true });
-    });
+    if (open) acts.push({ value: 'cancelslip', label: 'ยกเลิกใบจัดยา', icon: 'delete', danger: true });
   }
   function openWithdrawActions(id) {
     var g = ((state.withdraw.list && state.withdraw.list.items) || []).filter(function (x) { return x.id === id; })[0];
@@ -6086,13 +6086,14 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     openPortal(triggerId, wdGroupActions(g), function (v) {
       if (v.indexOf('move:') === 0) { var mv = v.split(':'); moveVisit(mv[2], mv[1], g.visitStatus); }
       else if (v === 'photos') openWdPhotos(g);
+      else if (v === 'slip') editWithdrawModal(g);
+      else if (v === 'cancelslip') cancelWithdrawConfirm(g);
       else if (v.indexOf('assign:') === 0) openAssignPatient({ id: v.slice(7), patientName: g.patientName }, false);
       else if (v.indexOf('opdnew:') === 0) { if (g.patientPending) openAssignPatient({ id: v.slice(7), patientName: g.patientName }, 'opd'); else createOpdModal(v.slice(7)); }
       else if (v.indexOf('opd:') === 0) printOpdSheetAction(v.slice(4));
       else if (v === 'new') withdrawToRecord(g.patientId);
       else if (v.indexOf('edit:') === 0) editRecordModal(v.slice(5));
       else if (v.indexOf('view:') === 0) openRecordPanel(v.slice(5));
-      else if (v.indexOf('del:') === 0) deleteWithdrawConfirm(v.slice(4));
     }, null);
   }
   function withdrawTemplate() {
@@ -6162,6 +6163,41 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   function newWithdrawModal() {
     openModal('medwithdraw', { date: todayStr(), patientId: '', patientName: '', phone: '', salesId: '', note: '',
       lines: [{ loc: defaultStockLoc(), name: '', qty: 1 }], photoIds: [], _patientQuery: '', _patientSuggest: [] });
+  }
+
+  /** แก้ไขใบจัดยา: the เบิกยา form filled from a saved slip. A line keeps its id, ยา and จำนวนชิ้นต่อหน่วยใหญ่ (see wdLineItemId). */
+  function editWithdrawModal(g) {
+    var photoIds = (g.photoIds || []).slice();
+    openModal('medwithdraw', { ids: g.lines.map(function (w) { return w.id; }), recordId: g.lines[0].recordId || '', date: g.date,
+      patientId: g.patientId || '', patientName: g.patientId ? g.patientName : '', phone: g.phone || '', salesId: g.salesId || '', note: g.note || '',
+      lines: g.lines.map(function (w) {
+        var s = medicineStockItem(w.itemId), name = s ? s.name : w.itemName, loc = (s && s.loc) || 'A', big = w.unitMode === 'big';
+        return { id: w.id, _saved: { itemId: w.itemId, name: name, loc: loc }, loc: loc, name: name, qty: big ? w.qtyBig : w.qty, unitMode: big ? 'big' : 'small', bigUnit: w.bigUnit, packSize: w.packSize };
+      }), photoIds: photoIds, _patientQuery: g.patientName, _patientSuggest: [] });
+    loadWdPhotoUrls(photoIds);
+  }
+  function cancelWithdrawConfirm(g) {
+    var items = g.lines.map(function (w) { return '<div>' + esc(stockLabelById(w.itemId, w.itemName)) + ' ×' + (w.unitMode === 'big' ? bigQtyText(w) : esc(w.qty) + (w.unit ? ' ' + esc(w.unit) : '')) + '</div>'; }).join('');
+    Swal.fire({
+      icon: 'warning', title: 'ยกเลิกใบจัดยานี้?',
+      html: '<div style="font-size:14px">' + esc(g.patientName) + ' · ' + esc(g.date) + '</div><div style="margin:10px 0;font-size:14px;font-weight:600">' + items + '</div>' +
+        '<div style="font-size:13px;color:var(--muted)">ยาทั้งหมดจะคืนเข้าสต๊อก และใบนี้จะถูกลบ เรียกคืนไม่ได้</div>',
+      showCancelButton: true, confirmButtonText: 'ยกเลิกใบจัดยา', cancelButtonText: 'กลับ', confirmButtonColor: '#C08585'
+    }).then(function (r) {
+      if (!r.isConfirmed) return;
+      call('cancelMedWithdrawal', session.token, g.lines.map(function (w) { return w.id; })).then(function (res) {
+        var kept = res.data && res.data.recordKept;
+        toast('success', 'ยกเลิกใบจัดยาและคืนยาเข้าสต๊อกแล้ว' + (kept ? ' (บันทึกการรักษา ' + kept + ' ยังอยู่ เพราะมีรายการอื่น)' : ''));
+        refreshStockSuggestCache(); loadWithdrawals();
+        if (state.stock.list) loadStock();
+        if (state.records.list) loadRecords();
+        if (state.records.calData) loadCalendar();
+      });
+    });
+  }
+  /** Stock id of a เบิกยา line: the saved line's own while its ยา is unchanged, else the one its name matches. */
+  function wdLineItemId(l) {
+    return l._saved && l._saved.name === l.name && l._saved.loc === l.loc ? l._saved.itemId : stockItemIdByName(l.name, l.loc);
   }
 
   /* ---- รูปยาที่เบิก: up to WD_PHOTO_MAX photos per จัดยา-เบิกยา save. In the new-withdrawal
@@ -6255,7 +6291,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
         '<button class="btn" data-action="remove-withdraw-line" data-arg="' + i + '" style="padding:8px 10px"><span class="ms">close</span></button>' +
       '</div>';
     }).join('');
-    return modalHeader('จัดยา-เบิกยา') +
+    return modalHeader(d.ids ? 'แก้ไขใบจัดยา' + (d.recordId ? ' · ' + d.recordId : '') : 'จัดยา-เบิกยา') +
       '<div style="margin-bottom:12px">' + searchInputHtml('wdPatientSearch', d._patientQuery, 'ค้นหาคนไข้ (ชื่อ / เบอร์โทร)', 'window.__arich.onPatientSuggestSearch(this.value)') + patientSuggestBox(d._patientSuggest) + '</div>' +
       (d.patientId ? '<div style="font-size:12px;color:var(--green-dark);margin:-6px 0 10px">เลือก: ' + esc(d.patientName) + ' (' + esc(d.phone) + ')</div>'
         : (typed ? '<div style="font-size:12px;color:var(--amber-dark,var(--muted));margin:-6px 0 10px">ไม่ได้เลือกจากรายชื่อ — บันทึกเป็นชื่อ "' + esc(typed) + '" <span class="tag-badge" style="background:var(--amber-soft)">รออัพเดท</span> (ใส่ข้อมูลคนไข้ภายหลังก่อนเปลี่ยนเป็นรอดำเนินการ)</div>' : '')) +
@@ -6267,21 +6303,23 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       '<button class="btn" data-action="add-withdraw-line" style="margin-bottom:12px"><span class="ms">add</span> เพิ่มรายการยา</button>' +
       wdPhotoBlock(d) +
       field('หมายเหตุ', bindTextarea('note', 2)) +
-      '<div style="font-size:11.5px;color:var(--muted);margin-top:-4px">ตัดสต๊อกยาตามจำนวนที่เบิก (เลือก Stock ของยาแต่ละรายการ) · สถานะ จัดยาแล้ว — เปลี่ยนเป็น รอดำเนินการ เมื่อมีข้อมูลคนไข้</div>' +
+      '<div style="font-size:11.5px;color:var(--muted);margin-top:-4px">' + (d.ids ? 'สต๊อกยาจะเพิ่ม / ลดตามส่วนที่แก้ไขเท่านั้น · บันทึกการรักษาของใบนี้จะเปลี่ยนตาม'
+        : 'ตัดสต๊อกยาตามจำนวนที่เบิก (เลือก Stock ของยาแต่ละรายการ) · สถานะ จัดยาแล้ว — เปลี่ยนเป็น รอดำเนินการ เมื่อมีข้อมูลคนไข้') + '</div>' +
       saveBtn();
   }
   /** Under a withdraw line: a warning when no ยา matches, or what a หน่วยใหญ่ line takes out of stock — patched in place while typing. */
   function withdrawLineCaption(l) {
-    var id = stockItemIdByName(l.name, l.loc);
+    var id = wdLineItemId(l);
     if (!id) return String(l.name || '').trim() ? '<span style="color:var(--red-dark)">เลือกยาจากรายการสต๊อก</span>' : '';
     var s = medicineStockItem(id);
-    if (l.unitMode === 'big' && hasBigUnit(s)) return 'ตัดสต๊อก ' + esc(Math.round((Number(l.qty) || 0) * Number(s.packSize) * 100) / 100) + ' ' + esc(s.unit || '');
+    var pack = Number(l.packSize) || (hasBigUnit(s) ? Number(s.packSize) : 0);
+    if (l.unitMode === 'big' && pack) return 'ตัดสต๊อก ' + esc(Math.round((Number(l.qty) || 0) * pack * 100) / 100) + ' ' + esc((s && s.unit) || '');
     return '';
   }
   /** หน่วยเล็ก / หน่วยใหญ่ under a withdraw line's จำนวน (see unitModePicker). */
   function withdrawUnitPicker(l, i) {
-    var id = stockItemIdByName(l.name, l.loc);
-    return unitModePicker('lines.' + i + '.unitMode', id ? medicineStockItem(id) : null, l.unitMode);
+    var id = wdLineItemId(l);
+    return unitModePicker('lines.' + i + '.unitMode', id ? medicineStockItem(id) : null, l.unitMode, l);
   }
   /** Medicine stock id for an exact name match, or ''. */
   function stockItemIdByName(name, loc) {
@@ -6295,11 +6333,12 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     if (!d.salesId) { toast('error', 'กรุณาเลือกชื่อเซลล์'); return; }
     var lines = d.lines.filter(function (l) { return String(l.name || '').trim(); });
     if (!lines.length) { toast('error', 'กรุณาเลือกยาอย่างน้อย 1 รายการ'); return; }
-    var bad = lines.filter(function (l) { return !stockItemIdByName(l.name, l.loc); })[0];
+    var bad = lines.filter(function (l) { return !wdLineItemId(l); })[0];
     if (bad) { toast('error', 'ไม่พบ "' + bad.name + '" ใน ' + stockName(bad.loc || 'A') + ' กรุณาเลือกจากรายการ'); return; }
-    call('saveMedWithdrawal', session.token, {
+    call(d.ids ? 'updateMedWithdrawal' : 'saveMedWithdrawal', session.token, {
+      ids: d.ids || [],
       date: d.date, patientId: d.patientId, patientName: d.patientId ? '' : typedName, salesId: d.salesId, note: d.note, photoFileIds: d.photoIds || [],
-      lines: lines.map(function (l) { return { itemId: stockItemIdByName(l.name, l.loc), qty: l.qty, loc: l.loc || 'A', unitMode: l.unitMode === 'big' ? 'big' : 'small' }; })
+      lines: lines.map(function (l) { return { id: l.id || '', itemId: wdLineItemId(l), qty: l.qty, loc: l.loc || 'A', unitMode: l.unitMode === 'big' ? 'big' : 'small' }; })
     }).then(function (res) {
       var recordId = res.data && res.data.recordId;
       closeModal();
@@ -6308,16 +6347,8 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       if (state.stock.list) loadStock();
       if (state.records.list) loadRecords();
       if (state.records.calData) loadCalendar();
-      toast('success', 'บันทึกการเบิกยาแล้ว — สถานะ จัดยาแล้ว' + (d.patientId ? '' : ' (รออัพเดทข้อมูลคนไข้)'));
-    });
-  }
-  function deleteWithdrawConfirm(id) {
-    Swal.fire({ icon: 'warning', title: 'ลบรายการเบิกยานี้?', text: 'จำนวนยาจะถูกคืนเข้าสต๊อก', showCancelButton: true, confirmButtonText: 'ลบ', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#C08585' }).then(function (r) {
-      if (!r.isConfirmed) return;
-      call('deleteMedWithdrawal', session.token, id).then(function () {
-        toast('success', 'ลบแล้ว'); loadWithdrawals(); refreshStockSuggestCache();
-        if (state.stock.list) loadStock();
-      });
+      if (d.ids) toast('success', 'แก้ไขใบจัดยาแล้ว');
+      else toast('success', 'บันทึกการเบิกยาแล้ว — สถานะ จัดยาแล้ว' + (d.patientId ? '' : ' (รออัพเดทข้อมูลคนไข้)'));
     });
   }
 
@@ -8723,7 +8754,6 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       case 'delete-procedure': deleteProcedureConfirm(arg); break;
       case 'toggle-procedure': call('toggleProcedureStatus', session.token, arg).then(function () { loadProcedures(); refreshMaster(); }); break;
       case 'close-pdf-preview': case 'close-pdf-preview-bg': if (ev.target === el || action === 'close-pdf-preview') closePdfPreview(); break;
-      case 'delete-withdraw': deleteWithdrawConfirm(arg); break;
       case 'withdraw-page': state.withdraw.page = Number(arg); render(); loadWithdrawals(); break;
       case 'add-withdraw-line': state.draft.lines.push({ loc: (state.draft.lines[state.draft.lines.length - 1] || {}).loc || 'A', name: '', qty: 1 }); render(); break;
       case 'remove-withdraw-line': state.draft.lines.splice(Number(arg), 1); render(); break;
@@ -8896,7 +8926,8 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     if (wdLine) {
       var wdL = state.draft.lines[Number(wdLine[1])];
       if (wdLine[2] === 'name') { // another ยา: its own unit choice, back to หน่วยเล็ก when it has no หน่วยใหญ่
-        var wdId = stockItemIdByName(wdL.name, wdL.loc);
+        var wdId = wdLineItemId(wdL);
+        delete wdL.bigUnit; delete wdL.packSize; // the saved line's own — another ยา has its own
         if (!wdId || !hasBigUnit(medicineStockItem(wdId))) wdL.unitMode = 'small';
         var wdUnit = document.getElementById('wdUnit' + wdLine[1]);
         if (wdUnit) wdUnit.innerHTML = withdrawUnitPicker(wdL, Number(wdLine[1]));

@@ -5430,42 +5430,10 @@ function saveMedWithdrawal(token, payload) {
       if (!sales) throw ValidationError_('ไม่พบข้อมูลเซลล์ที่เลือก');
       var stockById = {};
       getRows_(getSheet_(CONFIG.SHEETS.STOCK)).forEach(function (r) { stockById[r.ItemID] = r; });
-      var ovrByItem = stockPriceOverridesByItem_(), who = salesWho_(sales);
+      var ovrByItem = stockPriceOverridesByItem_();
       var patientName = (patient.FirstName + ' ' + patient.LastName).trim();
-      var take = {};
-      var tierQty = groupTierQty_(lines, stockById, function (l) { return l.qty; }); // Product group: tier by the group's total
-      var rows = lines.map(function (l, i) {
-        var line = ' (บรรทัดที่ ' + (i + 1) + ')';
-        var item = stockById[l.itemId];
-        if (!item || stockTypeOf_(item) !== 'medicine') throw ValidationError_('กรุณาเลือกยาจากรายการสต๊อกยา' + line);
-        if (l.loc && String(l.loc).toUpperCase() !== stockLocOf_(item) && isStockLocOpen_(l.loc)) throw ValidationError_('ยาที่เลือกไม่อยู่ใน Stock ' + l.loc + line);
-        var qty = requireNumber_(l.qty, 'จำนวน' + line, { min: 0 });
-        if (!qty) throw ValidationError_('จำนวนต้องมากกว่า 0' + line);
-        var cost = Number(item.CostPrice) || 0;
-        // ราคาขาย of this เซลล์ (Sale agent > Sale group > Standard, tier by qty) — for รายงานรายเซลล์'s ส่วนต่าง.
-        var table = resolveItemPrices_(item, ovrByItem[item.ItemID], who);
-        var price = unitPriceForQty_(table.prices, tierQty(item.ItemID, false, qty));
-        var big = {};
-        if (l.unitMode === 'big') { // หน่วยใหญ่: tier by box count from the big table; stock, cost and price per หน่วยย่อย
-          var pack = packSizeOf_(item);
-          if (!pack) throw ValidationError_('ยานี้ยังไม่ได้ตั้งหน่วยใหญ่ / จำนวนชิ้นต่อหน่วยใหญ่' + line);
-          var bigPrice = unitPriceForQty_(table.bigPrices, tierQty(item.ItemID, true, qty)), bigCost = numOrNull_(item.BigCostPrice);
-          big = { UnitMode: 'big', QtyBig: qty, BigUnit: String(item.BigUnit || '').trim(), PackSize: pack };
-          qty = round2_(qty * pack);
-          cost = bigCost != null ? bigCost / pack : cost;
-          price = bigPrice == null ? null : bigPrice / pack;
-        }
-        take[item.ItemID] = round2_((take[item.ItemID] || 0) + qty);
-        return {
-          Date: payload.date, PatientID: patient.ID || '', PatientName: patientName, Phone: patient.Phone || '',
-          SalesID: sales.SalesID, SalesName: sales.Name, ItemID: item.ItemID, ItemName: item.Name,
-          Qty: qty, UnitCost: cost, Amount: round2_(qty * cost), UnitPrice: price == null ? '' : price, SaleAmount: price == null ? '' : round2_(qty * price),
-          Note: payload.note || '', CreatedBy: session.username, CreatedAt: nowStr_(),
-          RecordID: '', PhotoFileIds: JSON.stringify(cleanPhotoIds_(payload.photoFileIds)),
-          UnitMode: big.UnitMode || '', QtyBig: big.QtyBig || '', BigUnit: big.BigUnit || '', PackSize: big.PackSize || '',
-          Unit: String(item.Unit || '').trim()
-        };
-      });
+      var built = withdrawRows_(session, payload, lines, { patient: patient, patientName: patientName, sales: sales, stockById: stockById, ovrByItem: ovrByItem });
+      var rows = built.rows, take = built.take;
       var batchId = 'WB' + nextSeq_('WITHDRAW_BATCH', 5); // groups this save's lines
       // Every save also opens its บันทึกการรักษา (สถานะ จัดยาแล้ว), which the
       // lines belong to; staff add หัตถการ / รายการอื่นๆ there and finish it.
@@ -5488,6 +5456,220 @@ function saveMedWithdrawal(token, payload) {
       writeAudit_(session, 'CREATE', 'MedWithdrawal', rows.map(function (r) { return r.WithdrawID; }).join(','), patientName + (patient.ID ? '' : ' (รออัพเดท)') + ' x' + rows.length + ' → ' + rid);
       bumpDashboardCacheVersion_();
       return { ok: true, data: { ids: rows.map(function (r) { return r.WithdrawID; }), recordId: rid } };
+    } finally {
+      lock.releaseLock();
+    }
+  });
+}
+
+/**
+ * The MedWithdrawals rows of a จัดยา-เบิกยา save, one per line, and `take` {itemId: หน่วยย่อย taken out of stock}.
+ * ctx: {patient, patientName, sales, stockById, ovrByItem, oldRows?}. oldRows (an edit): the slip's rows now. A line
+ * naming one of them (l.id) with the same ยา and unit keeps its ราคาทุน and จำนวนชิ้นต่อหน่วยใหญ่ of the day it was
+ * made, and its ราคาขาย too unless the เซลล์ or the price tier changed.
+ */
+function withdrawRows_(session, payload, lines, ctx) {
+  var stockById = ctx.stockById, who = salesWho_(ctx.sales), oldById = {}, take = {};
+  var oldRows = ctx.oldRows || [];
+  oldRows.forEach(function (r) { oldById[r.WithdrawID] = r; });
+  var ownQty = function (l) { return l.qty; };
+  var tierQty = groupTierQty_(lines, stockById, ownQty); // Product group: tier by the group's total
+  var oldTierQty = groupTierQty_(oldRows.map(function (r) { return { itemId: r.ItemID, unitMode: r.UnitMode, qty: r.UnitMode === 'big' ? r.QtyBig : r.Qty }; }), stockById, ownQty);
+  var rows = lines.map(function (l, i) {
+    var line = ' (บรรทัดที่ ' + (i + 1) + ')';
+    var item = stockById[l.itemId], isBig = l.unitMode === 'big', old = l.id ? oldById[l.id] : null;
+    var same = !!old && old.ItemID === l.itemId && (old.UnitMode === 'big') === isBig;
+    if (!same) {
+      if (!item || stockTypeOf_(item) !== 'medicine') throw ValidationError_('กรุณาเลือกยาจากรายการสต๊อกยา' + line);
+      if (l.loc && String(l.loc).toUpperCase() !== stockLocOf_(item) && isStockLocOpen_(l.loc)) throw ValidationError_('ยาที่เลือกไม่อยู่ใน Stock ' + l.loc + line);
+    }
+    var qty = requireNumber_(l.qty, 'จำนวน' + line, { min: 0 });
+    if (!qty) throw ValidationError_('จำนวนต้องมากกว่า 0' + line);
+    var typedQty = qty, pack = null;
+    if (isBig) { // หน่วยใหญ่: tier by box count from the big table; stock, cost and price per หน่วยย่อย
+      pack = same ? Number(old.PackSize) || packSizeOf_(item || {}) : packSizeOf_(item);
+      if (!pack) throw ValidationError_('ยานี้ยังไม่ได้ตั้งหน่วยใหญ่ / จำนวนชิ้นต่อหน่วยใหญ่' + line);
+      qty = round2_(qty * pack);
+    }
+    var cost, price;
+    if (same) cost = Number(old.UnitCost) || 0;
+    else {
+      var bigCost = isBig ? numOrNull_(item.BigCostPrice) : null;
+      cost = bigCost != null ? bigCost / pack : Number(item.CostPrice) || 0;
+    }
+    var oldQty = same ? Number(isBig ? old.QtyBig : old.Qty) || 0 : 0;
+    if (same && (!item || (old.SalesID === ctx.sales.SalesID && Number(tierQty(l.itemId, isBig, typedQty)) === Number(oldTierQty(l.itemId, isBig, oldQty))))) price = numOrNull_(old.UnitPrice);
+    else {
+      // ราคาขาย of this เซลล์ (Sale agent > Sale group > Standard, tier by qty) — for รายงานรายเซลล์'s ส่วนต่าง.
+      var table = resolveItemPrices_(item, ctx.ovrByItem[item.ItemID], who);
+      price = unitPriceForQty_(isBig ? table.bigPrices : table.prices, tierQty(item.ItemID, isBig, typedQty));
+      if (isBig && price != null) price = price / pack;
+    }
+    take[l.itemId] = round2_((take[l.itemId] || 0) + qty);
+    return Object.assign({ CreatedBy: session.username, CreatedAt: nowStr_(), RecordID: '' }, old || {}, {
+      Date: payload.date, PatientID: ctx.patient.ID || '', PatientName: ctx.patientName, Phone: ctx.patient.Phone || '',
+      SalesID: ctx.sales.SalesID, SalesName: ctx.sales.Name, ItemID: l.itemId, ItemName: same ? old.ItemName : item.Name,
+      Qty: qty, UnitCost: cost, Amount: round2_(qty * cost), UnitPrice: price == null ? '' : price, SaleAmount: price == null ? '' : round2_(qty * price),
+      Note: payload.note || '', PhotoFileIds: JSON.stringify(cleanPhotoIds_(payload.photoFileIds)),
+      UnitMode: isBig ? 'big' : '', QtyBig: isBig ? typedQty : '', BigUnit: !isBig ? '' : same ? old.BigUnit : String(item.BigUnit || '').trim(), PackSize: isBig ? pack : '',
+      Unit: same ? old.Unit : String(item.Unit || '').trim()
+    });
+  });
+  return { rows: rows, take: take };
+}
+
+/**
+ * One จัดยา-เบิกยา save to be edited or cancelled: `ids` are its line ids as the screen shows them. Returns
+ * {sheet, rows, first, rid, recSheet, rec} (rec: its บันทึกการรักษา, null when it has none). Refused when the slip has
+ * changed since, or is no longer จัดยาแล้ว. Call inside the script lock.
+ */
+function openSlip_(ids) {
+  ids = (Array.isArray(ids) ? ids : []).map(String);
+  var sheet = getSheet_(CONFIG.SHEETS.MED_WITHDRAWALS), all = getRows_(sheet);
+  var first = all.filter(function (r) { return r.WithdrawID === ids[0]; })[0];
+  var rows = first ? all.filter(function (r) { return first.BatchID ? r.BatchID === first.BatchID : ids.indexOf(r.WithdrawID) > -1; }) : [];
+  // Someone else added / deleted a line since the screen loaded it.
+  if (!rows.length || rows.length !== ids.length || rows.some(function (r) { return ids.indexOf(r.WithdrawID) < 0; })) throw ValidationError_('ใบจัดยานี้ถูกแก้ไขหรือยกเลิกไปแล้ว กรุณารีเฟรชแล้วลองใหม่');
+  var rid = first.RecordID || '';
+  if (rows.some(function (r) { return (r.RecordID || '') !== rid; })) throw ValidationError_('ยาในใบนี้อยู่คนละบันทึกการรักษา จึงแก้ไขหรือยกเลิกทั้งใบไม่ได้');
+  var recSheet = getSheet_(CONFIG.SHEETS.RECORDS);
+  var rec = rid ? getRows_(recSheet).filter(function (r) { return r.RID === rid; })[0] || null : null;
+  if (rec && (rec.Status === 'cancelled' || visitStatusOf_(rec) !== 'dispensed')) throw ValidationError_('แก้ไขหรือยกเลิกใบจัดยาได้เฉพาะสถานะ จัดยาแล้ว (บันทึกการรักษา ' + rid + ' เปลี่ยนสถานะไปแล้ว)');
+  return { sheet: sheet, rows: rows, first: first, rid: rid, recSheet: recSheet, rec: rec };
+}
+/** {itemId: หน่วยย่อย} a slip's rows took out of stock. */
+function slipQty_(rows) {
+  var q = {};
+  rows.forEach(function (r) { q[r.ItemID] = round2_((q[r.ItemID] || 0) + (Number(r.Qty) || 0)); });
+  return q;
+}
+/** Deletes rows (from getRows_) bottom up, so the rows above keep their numbers. */
+function deleteRows_(sheet, rows) {
+  rows.slice().sort(function (a, b) { return b._row - a._row; }).forEach(function (r) { deleteRowByIndex_(sheet, r._row); });
+}
+/** "ยา ×2 กล่อง, ..." of a slip's rows, for the audit log. */
+function slipText_(rows) {
+  return rows.map(function (r) { return r.ItemName + ' ×' + (r.UnitMode === 'big' ? r.QtyBig + ' ' + r.BigUnit : r.Qty); }).join(', ');
+}
+
+/**
+ * แก้ไขใบจัดยา: rewrites one จัดยา-เบิกยา save while it is still จัดยาแล้ว. payload: saveMedWithdrawal's, plus
+ * `ids` (the slip's line ids as the form opened them) and each kept line's `id`. Stock moves by the difference only, and
+ * the slip's บันทึกการรักษา follows (date, patient, เซลล์, ยา). Staff may do this.
+ */
+function updateMedWithdrawal(token, payload) {
+  return safeCall_(function () {
+    var session = requireAuth_(token, 'staff');
+    payload = payload || {};
+    requireFields_(payload, { date: 'วันที่', salesId: 'ชื่อเซลล์' });
+    var typedName = String(payload.patientName || '').trim();
+    if (!payload.patientId && !typedName) throw ValidationError_('กรุณาเลือกคนไข้ หรือพิมพ์ชื่อคนไข้');
+    requireDateStr_(payload.date, 'วันที่');
+    var lines = (Array.isArray(payload.lines) ? payload.lines : []).filter(function (l) { return l && l.itemId; });
+    if (!lines.length) throw ValidationError_('กรุณาเลือกยาอย่างน้อย 1 รายการ');
+
+    var lock = LockService.getScriptLock();
+    lock.waitLock(30000);
+    try {
+      var slip = openSlip_(payload.ids), sheet = slip.sheet, oldRows = slip.rows, first = slip.first, rid = slip.rid, recSheet = slip.recSheet, rec = slip.rec;
+      var oldById = {}, kept = {};
+      oldRows.forEach(function (r) { oldById[r.WithdrawID] = r; });
+      lines.forEach(function (l) {
+        if (!l.id) return;
+        if (!oldById[l.id] || kept[l.id]) throw ValidationError_('ข้อมูลใบจัดยาไม่ถูกต้อง กรุณารีเฟรชแล้วลองใหม่');
+        kept[l.id] = true;
+      });
+      var removed = oldRows.filter(function (r) { return !kept[r.WithdrawID]; });
+
+      var patient;
+      if (payload.patientId) {
+        patient = getRows_(getSheet_(CONFIG.SHEETS.PATIENTS)).filter(function (p) { return p.ID === payload.patientId; })[0];
+        if (!patient) throw ValidationError_('ไม่พบข้อมูลคนไข้ที่เลือก');
+      } else {
+        patient = { ID: '', FirstName: typedName, LastName: '', Phone: '' };
+      }
+      var patientName = (patient.FirstName + ' ' + patient.LastName).trim();
+      var sales = getRows_(getSheet_(CONFIG.SHEETS.SALES)).filter(function (s) { return s.SalesID === payload.salesId; })[0];
+      if (!sales) throw ValidationError_('ไม่พบข้อมูลเซลล์ที่เลือก');
+      // Treatment lines already on the record (it was sent back to จัดยาแล้ว) were priced for that เซลล์ / belong to that patient.
+      if (rec && recordHasContent_(rec) && (first.SalesID !== sales.SalesID || (first.PatientID || '') !== (patient.ID || ''))) {
+        throw ValidationError_('บันทึกการรักษา ' + rid + ' มีรายการอื่นแล้ว จึงเปลี่ยนคนไข้หรือเซลล์ที่ใบจัดยาไม่ได้');
+      }
+      var stockById = {};
+      getRows_(getSheet_(CONFIG.SHEETS.STOCK)).forEach(function (r) { stockById[r.ItemID] = r; });
+      var built = withdrawRows_(session, payload, lines, { patient: patient, patientName: patientName, sales: sales, stockById: stockById, ovrByItem: stockPriceOverridesByItem_(), oldRows: oldRows });
+
+      // The record's ยาเบิก lines: an untouched one stays as it is; a changed one starts over as ใช้ทั้งหมด.
+      var recLineById = {}, recLines = rec ? parseLineItems_(rec.WithdrawJSON) : [];
+      recLines.forEach(function (l) { recLineById[l.withdrawId] = l; });
+      var sameLine = function (r) { var o = oldById[r.WithdrawID]; return !!o && o.ItemID === r.ItemID && Number(o.Qty) === r.Qty && (o.UnitMode || '') === r.UnitMode; };
+      var touched = removed.concat(built.rows.filter(function (r) { return r.WithdrawID && !sameLine(r); }));
+      touched.forEach(function (r) {
+        var l = recLineById[r.WithdrawID];
+        if (l && Number(l.qtyDeposit) > 0) throw ValidationError_(oldById[r.WithdrawID].ItemName + ' มียาฝากในบันทึกการรักษา ' + rid + ' — แก้ที่บันทึกการรักษาก่อน');
+      });
+
+      applyStockEffects_(session, slipQty_(oldRows), built.take, 'แก้ไขใบจัดยา ' + (rid || first.BatchID || first.WithdrawID) + ' · ' + patientName + ' · ' + sales.Name, 'withdraw');
+      var added = built.rows.filter(function (r) { return !r.WithdrawID; }), newIds = nextSeqBlock_('WITHDRAW', added.length, 5);
+      added.forEach(function (r, i) { r.WithdrawID = 'WD' + newIds[i]; r.BatchID = first.BatchID || ''; r.RecordID = rid; r.CreatedAt = first.CreatedAt; }); // CreatedAt of the slip: it keeps its place in the list
+      built.rows.forEach(function (r) {
+        if (oldById[r.WithdrawID]) updateRowByIndex_(sheet, CONFIG.HEADERS.MedWithdrawals, r._row, r);
+        else appendRow_(sheet, CONFIG.HEADERS.MedWithdrawals, r);
+      });
+      deleteRows_(sheet, removed);
+
+      if (rec) {
+        var slipLines = built.rows.map(function (r) {
+          if (sameLine(r) && recLineById[r.WithdrawID]) return recLineById[r.WithdrawID];
+          return withdrawBigInfo_(r, { withdrawId: r.WithdrawID, itemId: r.ItemID, name: r.ItemName, qtyDispensed: r.Qty, qtyUsed: r.Qty, qtyDeposit: 0, expiry: '' });
+        });
+        var recNew = Object.assign({}, rec, {
+          Date: payload.date, PatientID: patient.ID || '', PatientName: patientName, Phone: patient.Phone || '',
+          WithdrawJSON: JSON.stringify(slipLines.concat(recLines.filter(function (l) { return !oldById[l.withdrawId]; }))), UpdatedAt: nowStr_()
+        });
+        if (first.SalesID !== sales.SalesID) {
+          var pct = Number(sales.CommissionRate) || 0;
+          Object.assign(recNew, { SalesID: sales.SalesID, SalesName: sales.Name, SalesCommissionPct: pct, SalesShare: round2_((Number(rec.Amount) || 0) * pct / 100) });
+        }
+        updateRowByIndex_(recSheet, CONFIG.HEADERS.Records, rec._row, recNew);
+        if (dateStr_(rec.Date) !== payload.date) recomputeRecordDoctors_(rec, recNew);
+      }
+      writeAudit_(session, 'UPDATE', 'MedWithdrawal', built.rows.map(function (r) { return r.WithdrawID; }).join(','), patientName + ' · ' + (rid || '-') + ' · ' + slipText_(oldRows) + ' → ' + slipText_(built.rows));
+      bumpDashboardCacheVersion_();
+      return { ok: true, data: { ids: built.rows.map(function (r) { return r.WithdrawID; }), recordId: rid } };
+    } finally {
+      lock.releaseLock();
+    }
+  });
+}
+
+/**
+ * ยกเลิกใบจัดยา: takes one จัดยา-เบิกยา save (`ids`: its line ids) back while it is still จัดยาแล้ว — every ยา returns to
+ * Stock, its lines go, and so does its บันทึกการรักษา unless something else is on it. Staff may do this.
+ */
+function cancelMedWithdrawal(token, ids) {
+  return safeCall_(function () {
+    var session = requireAuth_(token, 'staff');
+    var lock = LockService.getScriptLock();
+    lock.waitLock(30000);
+    try {
+      var slip = openSlip_(ids), rec = slip.rec, inSlip = {}, recNew = null;
+      slip.rows.forEach(function (r) { inSlip[r.WithdrawID] = true; });
+      if (rec) {
+        var recLines = parseLineItems_(rec.WithdrawJSON);
+        var dep = recLines.filter(function (l) { return inSlip[l.withdrawId] && Number(l.qtyDeposit) > 0; })[0];
+        if (dep) throw ValidationError_(dep.name + ' มียาฝากในบันทึกการรักษา ' + slip.rid + ' — แก้ที่บันทึกการรักษาก่อน');
+        var left = recLines.filter(function (l) { return !inSlip[l.withdrawId]; });
+        recNew = Object.assign({}, rec, { WithdrawJSON: JSON.stringify(left), UpdatedAt: nowStr_() });
+        if (!left.length && !recordHasContent_(recNew)) recNew = null;
+      }
+      applyStockEffects_(session, slipQty_(slip.rows), {}, 'ยกเลิกใบจัดยา ' + (slip.rid || slip.first.BatchID || slip.first.WithdrawID) + ' · ' + slip.first.PatientName + ' · ' + slip.first.SalesName, 'withdraw');
+      deleteRows_(slip.sheet, slip.rows);
+      if (recNew) updateRowByIndex_(slip.recSheet, CONFIG.HEADERS.Records, rec._row, recNew);
+      else if (rec) deleteRowByIndex_(slip.recSheet, rec._row);
+      writeAudit_(session, 'DELETE', 'MedWithdrawal', slip.rows.map(function (r) { return r.WithdrawID; }).join(','), 'ยกเลิกใบจัดยา ' + slip.first.PatientName + ' · ' + (slip.rid || '-') + ' · ' + slipText_(slip.rows));
+      bumpDashboardCacheVersion_();
+      return { ok: true, data: { recordKept: recNew ? slip.rid : '' } };
     } finally {
       lock.releaseLock();
     }
@@ -5530,49 +5712,8 @@ function setWithdrawalPhotos(token, ids, fileIds) {
 function recordHasContent_(r) {
   var some = function (json) { return parseLineItems_(json).length > 0; };
   return some(r.SuppliesJSON) || some(r.ProcedureJSON) || some(r.PromoJSON) || some(r.MedicineJSON) || some(r.OwnMedJSON) ||
-    some(r.DepositUseJSON) || some(r.MessengerJSON) || some(r.OtherItemsJSON) || (isTrue_(r.UseCanula) && Number(r.CanulaAmount) > 0) ||
+    some(r.DepositUseJSON) || some(r.MessengerJSON) || some(r.ShipJSON) || some(r.MsgInJSON) || some(r.OralJSON) || some(r.OtherItemsJSON) || (isTrue_(r.UseCanula) && Number(r.CanulaAmount) > 0) ||
     !!r.OpdImageFileId || !!String(r.Detail || '').trim() || !!String(r.Note || '').trim() || (r.Status && r.Status !== 'unpaid');
-}
-
-/**
- * Admin-only; puts the line's qty back into Stock and takes it off its
- * บันทึกการรักษา (which goes too if that was all it held). Refused once the
- * record is เสร็จสิ้น, or if part of the line was put into ยาฝาก.
- */
-function deleteMedWithdrawal(token, id) {
-  return safeCall_(function () {
-    var session = requireAuth_(token, 'admin');
-    var lock = LockService.getScriptLock();
-    lock.waitLock(30000);
-    try {
-      var sheet = getSheet_(CONFIG.SHEETS.MED_WITHDRAWALS);
-      var row = getRows_(sheet).filter(function (r) { return r.WithdrawID === id; })[0];
-      if (!row) throw ValidationError_('ไม่พบรายการ');
-      var recSheet = getSheet_(CONFIG.SHEETS.RECORDS);
-      var rec = row.RecordID ? getRows_(recSheet).filter(function (r) { return r.RID === row.RecordID; })[0] : null;
-      var recUpdate = null;
-      if (rec) {
-        if (visitStatusOf_(rec) === 'waiting_payment' || visitStatusOf_(rec) === 'completed') throw ValidationError_('บันทึกการรักษา ' + rec.RID + ' อยู่ในขั้นรอชำระเงิน/เสร็จสิ้นแล้ว — ลบรายการยานี้ออกจากบันทึกการรักษานั้นก่อน');
-        var items = parseLineItems_(rec.WithdrawJSON);
-        var mine = items.filter(function (l) { return l.withdrawId === id; })[0];
-        if (mine && Number(mine.qtyDeposit) > 0) throw ValidationError_('รายการนี้มียาฝากในบันทึกการรักษา ' + rec.RID + ' — แก้ที่บันทึกการรักษาก่อน');
-        recUpdate = Object.assign({}, rec, { WithdrawJSON: JSON.stringify(items.filter(function (l) { return l.withdrawId !== id; })), UpdatedAt: nowStr_() });
-      }
-      var give = {};
-      give[row.ItemID] = Number(row.Qty) || 0;
-      applyStockEffects_(session, give, {}, 'ลบรายการจัดยา-เบิกยา ' + id + ' · ' + row.PatientName, 'withdraw');
-      deleteRowByIndex_(sheet, row._row);
-      if (recUpdate) {
-        if (recordHasContent_(recUpdate) || parseLineItems_(recUpdate.WithdrawJSON).length) updateRowByIndex_(recSheet, CONFIG.HEADERS.Records, recUpdate._row, recUpdate);
-        else deleteRowByIndex_(recSheet, recUpdate._row);
-        bumpDashboardCacheVersion_();
-      }
-      writeAudit_(session, 'DELETE', 'MedWithdrawal', id, row.PatientName + ' ' + row.ItemName);
-      return { ok: true };
-    } finally {
-      lock.releaseLock();
-    }
-  });
 }
 
 /* ======================================================================
