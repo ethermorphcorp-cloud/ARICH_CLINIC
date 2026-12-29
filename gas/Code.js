@@ -2006,7 +2006,7 @@ function saveStaff(token, staff) {
       appendRow_(sheet, CONFIG.HEADERS.Staff, obj);
       invalidateMasterCache_();
       writeAudit_(session, 'CREATE', 'Staff', obj.StaffID, obj.Name);
-      return { ok: true, data: obj, message: 'สร้างผู้ใช้ใหม่แล้ว รหัสผ่านเริ่มต้นคือ 12345' };
+      return { ok: true, message: 'สร้างผู้ใช้ใหม่แล้ว รหัสผ่านเริ่มต้นคือ 12345' };
     } else {
       var existing = existingRow;
       var rowIndex = existing._row;
@@ -2018,7 +2018,9 @@ function saveStaff(token, staff) {
       updateRowByIndex_(sheet, CONFIG.HEADERS.Staff, rowIndex, updated);
       invalidateMasterCache_();
       writeAudit_(session, 'UPDATE', 'Staff', staff.id, staff.name);
-      return { ok: true, data: updated };
+      // The row is not sent back: it holds the password hash, and a CreatedAt the sheet turned into a real date makes
+      // google.script.run hand the page null instead of the answer.
+      return { ok: true };
     }
   });
 }

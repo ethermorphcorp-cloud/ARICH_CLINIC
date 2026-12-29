@@ -8317,7 +8317,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     if (!s) return;
     Swal.fire({ icon: 'question', title: 'รีเซ็ตรหัสผ่านของ ' + s.username + ' เป็น 12345?', showCancelButton: true, confirmButtonText: 'รีเซ็ต', cancelButtonText: 'ยกเลิก' }).then(function (r) {
       if (!r.isConfirmed) return;
-      call('resetStaffPassword', session.token, s.id, s.row).then(function (res) { toast('success', res.message || 'รีเซ็ตรหัสผ่านแล้ว'); });
+      call('resetStaffPassword', session.token, s.id, s.row).then(function (res) { toast('success', (res && res.message) || 'รีเซ็ตรหัสผ่านแล้ว'); });
     });
   }
   function staffModalBody() {
@@ -8331,7 +8331,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       saveBtn();
   }
   function saveStaffModal() {
-    call('saveStaff', session.token, state.draft).then(function (res) { toast('success', res.message || 'บันทึกแล้ว'); closeModal(); loadStaff(); refreshMaster(); });
+    call('saveStaff', session.token, state.draft).then(function (res) { toast('success', (res && res.message) || 'บันทึกแล้ว'); closeModal(); loadStaff(); refreshMaster(); });
   }
 
   function changePasswordModalBody() {
@@ -8381,7 +8381,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     });
   }
   function sendLineSummaryNow() {
-    call('sendLineDailySummary', session.token).then(function (res) { toast('success', res.message || 'ส่งแล้ว'); });
+    call('sendLineDailySummary', session.token).then(function (res) { toast('success', (res && res.message) || 'ส่งแล้ว'); });
   }
   /** The daily LINE send time kept in ตั้งค่า (lineSummaryTime) as 'HH:MM', '' when never set. */
   function lineSummaryTime() {
