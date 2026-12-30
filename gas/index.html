@@ -965,9 +965,12 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     { id: 'pcheck', label: 'เช็ครายการจัดซื้อ', icon: 'fact_check', sub: 'ตรวจรับสินค้าตามใบสั่งซื้อที่ admin สร้าง กรอกจำนวนที่รับจริง แล้วเพิ่มเข้าสต๊อก' },
     { id: 'expense', label: 'ค่าใช้จ่าย & จัดซื้อ', icon: 'receipt_long', sub: 'ค่าใช้จ่ายคลินิกและรายการสั่งซื้อ', adminOnly: true },
     { id: 'promotions', label: 'จัดการโปรโมชันหน้าคลินิก', icon: 'local_offer', sub: 'รายการโปรโมชันและส่วนแบ่งแพทย์/คลินิก' },
-    { id: 'settings', label: 'ตั้งค่าคลินิก', icon: 'settings', sub: 'แพทย์ หมวดหมู่ ข้อมูลคลินิก และผู้ใช้งาน', adminOnly: true }
+    { id: 'settings', label: 'ตั้งค่าคลินิก', icon: 'settings', sub: 'แพทย์ หมวดหมู่ ข้อมูลคลินิก และผู้ใช้งาน', adminOnly: true },
+    // Staff only: the two parts of the admin's จัดการสินค้า/บริการ and ตั้งค่าคลินิก they may manage, each as its own page.
+    { id: 'procedures', label: 'รายการหัตถการ', icon: 'procedure', sub: 'หัตถการและราคาที่ใช้เลือกในบันทึกการรักษา', staffOnly: true },
+    { id: 'doctors', label: 'รายชื่อแพทย์', icon: 'stethoscope', sub: 'เพิ่มแพทย์ และเปิด/ปิดรายชื่อที่ใช้เลือกในระบบ', staffOnly: true }
   ];
-  function allowedNav() { return NAV.filter(function (n) { return isAdmin() || !n.adminOnly; }); }
+  function allowedNav() { return NAV.filter(function (n) { return isAdmin() ? !n.staffOnly : !n.adminOnly; }); }
 
   var state = {
     screen: 'login', loginError: '', loginBusy: false,
@@ -1280,6 +1283,8 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       case 'pcheck': return purchaseCheckTemplate();
       case 'promotions': return promotionsTemplate();
       case 'settings': return settingsTemplate();
+      case 'procedures': return proceduresView();
+      case 'doctors': return staffDoctorsView();
       default: return '<div class="empty-state">ไม่พบหน้านี้</div>';
     }
   }
@@ -1585,6 +1590,8 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     else if (s === 'expense') { if (state.expense.tab === 'expense') loadExpenses(); else loadOrders(); }
     else if (s === 'pcheck') loadPurchaseChecks();
     else if (s === 'promotions') loadPromotions();
+    else if (s === 'procedures') loadProcedures();
+    else if (s === 'doctors') loadDoctorList();
     else if (s === 'settings') {
       var t = state.settings.tab; // loadSettingsTabData skips what is already loaded
       if (t === 'doctors') loadDoctorsSales(); else if (t === 'categories') loadCategoriesTab(); else if (t === 'clinic') loadClinicInfo(); else if (t === 'staff' && isAdmin()) loadStaff();
@@ -1624,7 +1631,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     // staff session can never end up on a hidden screen no matter what
     // triggers the nav change.
     var target = NAV.filter(function (n) { return n.id === screenId; })[0];
-    if (target && target.adminOnly && !isAdmin()) return;
+    if (target && (isAdmin() ? target.staffOnly : target.adminOnly)) return;
     state.screen = screenId;
     if (screenId !== 'stock' && state.stock.panel) closeStockPanel();
     if (screenId !== 'deposits' && state.deposits.panel) { state.deposits.panel = null; renderDepositPanel(); }
@@ -1643,6 +1650,8 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     if (screenId === 'pcheck') loadPurchaseChecks();
     if (screenId === 'promotions' && !state.promotions.list) loadPromotions();
     if (screenId === 'settings') loadSettingsTabData(state.settings.tab);
+    if (screenId === 'procedures') loadProcedures();
+    if (screenId === 'doctors') loadDoctorList();
     if (screenId === 'reports' && isMobileView()) runReport();
   }
 
@@ -5553,15 +5562,15 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
           '<td>' + (p.category ? esc(p.category) : '<span style="color:var(--muted)">-</span>') + '</td>' +
           '<td>' + (p.priceMode === 'rate' ? '<div style="font-weight:600">' + money(p.price) + ' <span style="font-weight:400;font-size:11.5px;color:var(--muted)">/ ' + esc(p.unit) + ' แรก</span></div>' +
             '<div style="font-size:12px;color:var(--text-2)">+' + money(p.nextPrice) + ' <span style="color:var(--muted)">/ ' + esc(p.unit) + ' ต่อไป</span></div>' : money(p.price)) + '</td>' +
-          '<td>' + (isAdmin() ? toggleSwitchHtml(p.id, p.status === 'active', 'toggle-procedure') : statusPill(p.status === 'active')) + '</td>' +
-          '<td style="text-align:right">' + (isAdmin() ?
-            '<button class="btn" data-action="edit-procedure" data-arg="' + esc(p.id) + '"><span class="ms">edit</span></button> ' +
-            '<button class="btn" data-action="delete-procedure" data-arg="' + esc(p.id) + '"><span class="ms">delete</span></button>' : '') + '</td>' +
+          '<td>' + toggleSwitchHtml(p.id, p.status === 'active', 'toggle-procedure') + '</td>' +
+          '<td style="text-align:right">' +
+            '<button class="btn" data-action="edit-procedure" data-arg="' + esc(p.id) + '" title="แก้ไข"><span class="ms">edit</span></button>' +
+            (isAdmin() ? ' <button class="btn" data-action="delete-procedure" data-arg="' + esc(p.id) + '" title="ลบ"><span class="ms">delete</span></button>' : '') + '</td>' +
         '</tr>';
       }).join(''));
     return '<div style="display:flex;justify-content:space-between;gap:10px;margin-bottom:14px;flex-wrap:wrap">' +
         searchInputHtml('', state.stock.procQ, 'ค้นหาชื่อหัตถการ / หมวดหมู่...', 'window.__arich.onProcedureSearch(this.value)', 'max-width:280px') +
-        (isAdmin() ? '<button class="btn btn-primary" data-action="new-procedure"><span class="ms">add</span> เพิ่มหัตถการ</button>' : '') +
+        '<button class="btn btn-primary" data-action="new-procedure"><span class="ms">add</span> เพิ่มหัตถการ</button>' +
       '</div>' +
       '<div class="card" style="border:1px solid var(--border);border-radius:var(--r);overflow:hidden">' +
         '<table class="table" style="width:100%;border-collapse:collapse">' +
@@ -5569,9 +5578,6 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
             '<th style="padding:10px 12px">ชื่อหัตถการ</th><th>หมวดหมู่</th><th>ราคา</th><th>สถานะ</th><th></th>' +
           '</tr></thead><tbody>' + rows + '</tbody></table></div>' + localPagerHtml(pg, 'procedures') +
       '<div style="font-size:11.5px;color:var(--muted);margin-top:8px">หัตถการที่เปิดใช้งานจะแสดงให้เลือกในบันทึกการรักษา · ส่วนแบ่งแพทย์/เซลล์คิดตาม % ของแพทย์/เซลล์</div>';
-  }
-  function statusPill(active) {
-    return '<span class="tag-badge" style="background:' + (active ? 'var(--green-soft)' : 'var(--red-soft)') + '">' + (active ? 'เปิดใช้งาน' : 'ปิดใช้งาน') + '</span>';
   }
   function procedureModalBody() {
     var d = state.draft;
@@ -5590,7 +5596,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
           '</div>' +
           '<div style="font-size:11.5px;color:var(--muted);margin:-6px 0 12px">เช่น ฟิลเลอร์ 1 cc = 1,000 · cc ต่อไป +800 → 3 cc = 2,600 · ในบันทึกการรักษาใส่จำนวน แล้วยอดเงินคำนวณให้ (แก้ได้)</div>'
         : '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' + field('ราคา', bindInput('price', 'number', 'min="0"')) + '<div></div></div>') +
-      '<div style="font-size:11.5px;color:var(--muted);margin:-6px 0 12px">เพิ่มหมวดหมู่ได้ที่ ตั้งค่าคลินิก › หมวดหมู่ › หมวดหมู่หัตถการ</div>' +
+      (isAdmin() ? '<div style="font-size:11.5px;color:var(--muted);margin:-6px 0 12px">เพิ่มหมวดหมู่ได้ที่ ตั้งค่าคลินิก › หมวดหมู่ › หมวดหมู่หัตถการ</div>' : '') +
       field('สถานะ', bindSelect('status', [{ value: 'active', label: 'เปิดใช้งาน' }, { value: 'inactive', label: 'ปิดใช้งาน' }])) +
       saveBtn();
   }
@@ -7956,14 +7962,39 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       call('deleteDoctor', session.token, id).then(function () { toast('success', 'ลบแล้ว'); settingsData.doctors = null; loadDoctorsSales(); refreshMaster(); });
     });
   }
+  /* ---- รายชื่อแพทย์ (staff page): add a แพทย์ and switch them on / off. Kept apart from settingsData, which the admin's tab
+     fills together with the เซลล์ lists. ---- */
+  var staffDoctorList = null;
+  function loadDoctorList() { call('listDoctors', session.token).then(function (res) { staffDoctorList = res.data; render(); }); }
+  function staffDoctorsView() {
+    var L = staffDoctorList;
+    var rows = !L ? skelRows(2) : !L.length ? '<tr><td colspan="2" class="empty-state">ยังไม่มีรายชื่อแพทย์</td></tr>' : L.map(function (d) {
+      var on = d.status === 'active';
+      return '<tr><td style="padding:10px 12px;font-weight:600">' + esc(d.name) + '</td>' +
+        '<td><div style="display:flex;align-items:center;gap:8px">' + toggleSwitchHtml(d.id, on, 'toggle-doctor') + '<span style="font-size:12.5px;color:var(--text-2)">' + (on ? 'ทำงาน' : 'พักงาน') + '</span></div></td></tr>';
+    }).join('');
+    return '<div style="display:flex;justify-content:flex-end;margin-bottom:14px">' +
+        '<button class="btn btn-primary" data-action="new-doctor"><span class="ms">add</span> เพิ่มแพทย์</button></div>' +
+      '<div class="card" style="border:1px solid var(--border);border-radius:var(--r);overflow:hidden">' +
+        '<table class="table" style="width:100%;border-collapse:collapse"><thead><tr style="text-align:left;font-size:12px;color:var(--muted);background:var(--hover-bg)">' +
+          '<th style="padding:10px 12px">ชื่อแพทย์</th><th style="width:180px">สถานะ</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<div style="font-size:11.5px;color:var(--muted);margin-top:8px">แพทย์ที่เปิดอยู่จะแสดงให้เลือกในบันทึกการรักษา · % Commission และการลบรายชื่อ ผู้ดูแลระบบเป็นผู้จัดการ</div>';
+  }
+  function toggleDoctor(id) {
+    var d = (staffDoctorList || []).filter(function (x) { return x.id === id; })[0];
+    if (!d) return;
+    var on = d.status !== 'active';
+    call('setDoctorStatus', session.token, id, on ? 'active' : 'inactive').then(function () { toast('success', (on ? 'เปิด ' : 'ปิด ') + d.name + ' แล้ว'); loadDoctorList(); refreshMaster(); }, function () { loadDoctorList(); });
+  }
   function doctorModalBody() {
     var d = state.draft;
     return modalHeader(d.id ? 'แก้ไขข้อมูลแพทย์' : 'เพิ่มแพทย์') + field('ชื่อแพทย์', bindInput('name')) +
       field('สถานะ', bindSelect('status', [{ value: 'active', label: 'ทำงาน' }, { value: 'inactive', label: 'พักงาน' }])) +
-      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' + field('% Commission', bindInput('commissionPct', 'number')) + field('ยอดขั้นต่ำ/วัน', bindInput('minAmount', 'number')) + '</div>' + saveBtn();
+      (isAdmin() ? '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' + field('% Commission', bindInput('commissionPct', 'number')) + field('ยอดขั้นต่ำ/วัน', bindInput('minAmount', 'number')) + '</div>'
+        : '<div style="font-size:11.5px;color:var(--muted);margin:-6px 0 12px">% Commission เริ่มที่ 0% แจ้งผู้ดูแลระบบให้ตั้งค่าก่อนเริ่มบันทึกการรักษาของแพทย์คนนี้</div>') + saveBtn();
   }
   function saveDoctorModal() {
-    call('saveDoctor', session.token, state.draft).then(function () { toast('success', 'บันทึกแล้ว'); closeModal(); settingsData.doctors = null; loadDoctorsSales(); refreshMaster(); });
+    call('saveDoctor', session.token, state.draft).then(function () { toast('success', 'บันทึกแล้ว'); closeModal(); refreshMaster(); if (isAdmin()) { settingsData.doctors = null; loadDoctorsSales(); } else loadDoctorList(); });
   }
   function newSalesModal() { var g = selectedGroupId(); openModal('sales', { name: '', status: 'active', commissionRate: 0, minAmount: 0, groupId: (g === '__none__' || g === '__all__') ? '' : g }); }
   function editSalesModal(id) { var x = settingsData.sales.filter(function (s) { return s.id === id; })[0]; if (x) openModal('sales', Object.assign({}, x)); }
@@ -8775,6 +8806,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       case 'backup-open': window.open(arg, '_blank', 'noopener'); break;
       case 'new-doctor': newDoctorModal(); break;
       case 'edit-doctor': editDoctorModal(arg); break;
+      case 'toggle-doctor': toggleDoctor(arg); break;
       case 'delete-doctor': deleteDoctorConfirm(arg); break;
       case 'new-sales': newSalesModal(); break;
       case 'edit-sales': editSalesModal(arg); break;

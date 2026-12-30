@@ -1534,7 +1534,8 @@ function deletePatient(token, id) {
 
 /* ======================================================================
    ตั้งค่าคลีนิค — Doctors / Sales / Categories / Staff / ClinicSettings
-   All writes here are admin-only and invalidate the master-data cache.
+   Writes here are admin-only and invalidate the master-data cache, except: staff may add a แพทย์ (name + สถานะ only) and
+   switch one on / off, and may create / edit รายการหัตถการ. % Commission, ยอดขั้นต่ำ and every delete stay with admin.
    ====================================================================== */
 
 function listDoctors(token) {
@@ -1547,12 +1548,17 @@ function listDoctors(token) {
   });
 }
 
+/** Staff may only add: their new แพทย์ starts at % Commission 0 and ยอดขั้นต่ำ 0 whatever was sent, for admin to set. */
 function saveDoctor(token, doctor) {
   return safeCall_(function () {
-    var session = requireAuth_(token, 'admin');
+    var session = requireAuth_(token, 'staff');
     requireFields_(doctor, { name: 'ชื่อแพทย์' });
     var sheet = getSheet_(CONFIG.SHEETS.DOCTORS);
     var isNew = !doctor.id;
+    if (session.level !== 'admin') {
+      if (!isNew) throw ValidationError_('การแก้ไขข้อมูลแพทย์ต้องใช้สิทธิ์ผู้ดูแลระบบ');
+      doctor = { name: String(doctor.name).trim(), status: doctor.status === 'inactive' ? 'inactive' : 'active' };
+    }
     var obj = {
       DoctorID: isNew ? ('D' + nextSeq_('DOCTOR', 3)) : doctor.id,
       Name: doctor.name, Status: doctor.status || 'active', MinAmount: requireNumber_(doctor.minAmount || 0, 'ยอดขั้นต่ำ', { min: 0 }),
@@ -1568,6 +1574,21 @@ function saveDoctor(token, doctor) {
     invalidateMasterCache_();
     writeAudit_(session, isNew ? 'CREATE' : 'UPDATE', 'Doctor', obj.DoctorID, obj.Name);
     return { ok: true, data: obj };
+  });
+}
+
+/** เปิด / ปิด แพทย์ (staff too): only the row's Status changes. status: 'active' | 'inactive'. */
+function setDoctorStatus(token, id, status) {
+  return safeCall_(function () {
+    var session = requireAuth_(token, 'staff');
+    if (status !== 'active' && status !== 'inactive') throw ValidationError_('สถานะไม่ถูกต้อง');
+    var sheet = getSheet_(CONFIG.SHEETS.DOCTORS);
+    var row = getRows_(sheet).filter(function (d) { return String(d.DoctorID) === String(id); })[0];
+    if (!row) throw ValidationError_('ไม่พบข้อมูลแพทย์');
+    updateRowByIndex_(sheet, CONFIG.HEADERS.Doctors, row._row, Object.assign({}, row, { Status: status }));
+    invalidateMasterCache_();
+    writeAudit_(session, 'UPDATE', 'Doctor', id, 'status -> ' + status);
+    return { ok: true };
   });
 }
 
@@ -1756,7 +1777,7 @@ function procedureLineName_(p) {
 
 function listProcedures(token) {
   return safeCall_(function () {
-    requireAuth_(token, 'admin');
+    requireAuth_(token, 'staff');
     var rows = getRows_(getSheet_(CONFIG.SHEETS.PROCEDURES));
     rows.sort(function (a, b) { return String(a.Category).localeCompare(String(b.Category), 'th') || String(a.Name).localeCompare(String(b.Name), 'th'); });
     return { ok: true, data: rows.map(mapProcedureOut_) };
@@ -1765,7 +1786,7 @@ function listProcedures(token) {
 
 function saveProcedure(token, proc) {
   return safeCall_(function () {
-    var session = requireAuth_(token, 'admin');
+    var session = requireAuth_(token, 'staff');
     requireFields_(proc, { name: 'ชื่อหัตถการ' });
     var sheet = getSheet_(CONFIG.SHEETS.PROCEDURES);
     var isNew = !proc.id;
@@ -1794,7 +1815,7 @@ function saveProcedure(token, proc) {
 
 function toggleProcedureStatus(token, id) {
   return safeCall_(function () {
-    var session = requireAuth_(token, 'admin');
+    var session = requireAuth_(token, 'staff');
     var sheet = getSheet_(CONFIG.SHEETS.PROCEDURES);
     var row = getRows_(sheet).filter(function (r) { return r.ProcID === id; })[0];
     if (!row) throw ValidationError_('ไม่พบข้อมูลหัตถการ');
