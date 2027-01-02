@@ -1773,6 +1773,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   function openMedPicker(el) {
     if (!el || !el.id) return;
     if (el.getAttribute('data-med-pick') === 'proc') return openProcPicker(el);
+    if (el.getAttribute('data-med-pick') === 'count') return openStockUpdatePicker(el);
     var type = el.getAttribute('data-med-pick'), loc = el.getAttribute('data-med-loc') || '', namesOnly = el.hasAttribute('data-med-names');
     var otherArg = el.getAttribute('data-med-other');
     var opts = medPickOptions(type, el.value, loc, namesOnly);
@@ -5980,6 +5981,46 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   function addStockUpdateLine() { state.draft.items.push({ itemId: '', qtyIn: 0, qtyRemaining: 0, unitMode: 'small' }); render(); }
   function removeStockUpdateLine(idx) { state.draft.items.splice(idx, 1); render(); }
   function stockUpdateItem(it) { return it.itemId ? stockItemsOfType(state.stock.type).filter(function (s) { return s.id === it.itemId; })[0] : null; }
+  /* สินค้า box of a count line: type to search, pick from the list (data-med-pick="count", so it shares the stock picker's
+   * focus / click / Enter / Escape handling). The line is linked to an item only while the box holds that item's name. */
+  function stockUpdatePickerHtml(it, i) {
+    return '<div class="search-input-wrap"><span class="ms search-ic">search</span><input type="text" id="suPick' + i + '" data-med-pick="count" data-su-idx="' + i + '" autocomplete="off" placeholder="พิมพ์ค้นหา' + esc(stockPageLabel()) + '" value="' + esc((stockUpdateItem(it) || {}).name || '') + '" style="' + inputStyle + '"></div>';
+  }
+  function openStockUpdatePicker(el) {
+    var i = Number(el.getAttribute('data-su-idx')), line = state.draft && state.draft.items && state.draft.items[i];
+    if (!line) return;
+    var type = state.stock.type, loc = type === 'medicine' ? state.stock.loc : '', catOf = {};
+    stockItemsOfType(type, loc).forEach(function (s) { catOf[s.id] = s.category; });
+    openPortal(el.id, medPickOptions(type, el.value, loc).map(function (o) { return Object.assign(o, { sub: (catOf[o.value] ? catOf[o.value] + ' · ' : '') + o.sub }); }), function (id) {
+      setStockUpdateItem(i, id);
+      var input = document.getElementById('suPick' + i);
+      if (input) input.value = (stockUpdateItem(line) || {}).name || '';
+    }, line.itemId);
+  }
+  /** Typing in the box: a full name that only one item has links the line, anything else leaves it without an item. */
+  function typeStockUpdateItem(el) {
+    var i = Number(el.getAttribute('data-su-idx'));
+    var hits = stockItemsOfType(state.stock.type, state.stock.type === 'medicine' ? state.stock.loc : '').filter(function (s) { return sameName(s.name, el.value); });
+    setStockUpdateItem(i, hits.length === 1 ? hits[0].id : '');
+    openStockUpdatePicker(el);
+  }
+  /** Links line i to an item ('' = none): its own unit choice, back to หน่วยย่อย when it has no หน่วยใหญ่. */
+  function setStockUpdateItem(i, id) {
+    var line = state.draft && state.draft.items && state.draft.items[i];
+    if (!line || line.itemId === id) return;
+    line.itemId = id;
+    if (!hasBigUnit(stockUpdateItem(line))) line.unitMode = 'small';
+    var unitEl = document.getElementById('suUnit' + i);
+    if (unitEl) unitEl.innerHTML = stockUpdateUnitPicker(line, i);
+    patchStockUpdateCaptions();
+  }
+  /** Every line: a pair's total sits under its last line. */
+  function patchStockUpdateCaptions() {
+    state.draft.items.forEach(function (l, k) {
+      var cap = document.getElementById('suCap' + k);
+      if (cap) cap.innerHTML = stockUpdateCaption(l);
+    });
+  }
   /** หน่วยย่อย / หน่วยใหญ่ of a count line (see unitModePicker). */
   function stockUpdateUnitPicker(it, i) { return unitModePicker('items.' + i + '.unitMode', stockUpdateItem(it), it.unitMode); }
   /** Under a count typed in หน่วยใหญ่: what it comes to in หน่วยย่อย, the unit stock is kept in. Under the last of an item's
@@ -6000,10 +6041,9 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   function stockUpdateModalBody() {
     var d = state.draft;
     var typeLabel = stockPageLabel();
-    var itemOpts = [{ value: '', label: '— เลือก' + typeLabel + ' —' }].concat(stockItemsOfType(state.stock.type, state.stock.type === 'medicine' ? state.stock.loc : '').map(function (s) { return { value: s.id, label: s.name + (s.category ? ' (' + s.category + ')' : '') }; }));
     var lines = d.items.map(function (it, i) {
       return '<div class="supply-row" style="flex-wrap:wrap;align-items:flex-start">' +
-        '<div style="flex:1 1 180px;min-width:0">' + bindSelect('items.' + i + '.itemId', itemOpts) + '</div>' +
+        '<div style="flex:1 1 180px;min-width:0">' + stockUpdatePickerHtml(it, i) + '</div>' +
         '<div id="suUnit' + i + '" style="width:96px">' + stockUpdateUnitPicker(it, i) + '</div>' +
         '<div style="width:110px"><input type="number" min="0" step="any" value="' + esc(it.qtyRemaining) + '" data-bind="items.' + i + '.qtyRemaining" style="' + inputStyle + '" placeholder="จำนวนคงเหลือ">' +
           '<div id="suCap' + i + '" style="font-size:11px;color:var(--muted);margin-top:3px;min-height:14px">' + stockUpdateCaption(it) + '</div></div>' +
@@ -8915,6 +8955,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   document.addEventListener('input', function (ev) {
     var el = ev.target;
     if (ev.isTrusted && el.getAttribute && el.getAttribute('data-med-pick') === 'proc') { openMedPicker(el); return; } // procedure box: no data-bind
+    if (el.getAttribute && el.getAttribute('data-med-pick') === 'count') { if (state.draft) typeStockUpdateItem(el); return; } // อัพเดตสต๊อก: no data-bind
     var bindPath = el.getAttribute && el.getAttribute('data-bind');
     if (!bindPath || !state.draft) return;
     if (ev.isTrusted && el.hasAttribute('data-med-pick')) openMedPicker(el); // typing narrows the list
@@ -8962,20 +9003,7 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
       if (/^payments\.\d+\.amount$/.test(bindPath)) { updatePayRemainder(); return; }
       if (/^payments\.\d+\.kind$/.test(bindPath) || bindPath === 'status') { render(); return; } // shows the เซลล์ / ระบุ field
     }
-    var suLine = state.modal && state.modal.type === 'stockupdate' && bindPath.match(/^items\.(\d+)\.(itemId|qtyRemaining|unitMode)$/);
-    if (suLine) {
-      var suIt = state.draft.items[Number(suLine[1])];
-      if (suLine[2] === 'itemId') { // another item: its own unit choice, back to หน่วยย่อย when it has no หน่วยใหญ่
-        if (!hasBigUnit(stockUpdateItem(suIt))) suIt.unitMode = 'small';
-        var suUnit = document.getElementById('suUnit' + suLine[1]);
-        if (suUnit) suUnit.innerHTML = stockUpdateUnitPicker(suIt, Number(suLine[1]));
-      }
-      state.draft.items.forEach(function (l, k) { // every line: a pair's total sits under its last line
-        var suCap = document.getElementById('suCap' + k);
-        if (suCap) suCap.innerHTML = stockUpdateCaption(l);
-      });
-      return;
-    }
+    if (state.modal && state.modal.type === 'stockupdate' && /^items\.\d+\.(qtyRemaining|unitMode)$/.test(bindPath)) { patchStockUpdateCaptions(); return; }
     var wdLoc = state.modal && state.modal.type === 'medwithdraw' && bindPath.match(/^lines\.(\d+)\.loc$/);
     if (wdLoc) { var wl = state.draft.lines[Number(wdLoc[1])]; wl.name = ''; render(); return; }
     var wdLine = state.modal && state.modal.type === 'medwithdraw' && bindPath.match(/^lines\.(\d+)\.(name|qty|unitMode)$/);
@@ -9238,14 +9266,16 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   document.addEventListener('focusin', function (ev) {
     if (ev.target.hasAttribute && ev.target.hasAttribute('data-med-pick')) openMedPicker(ev.target);
   });
-  // Stock-name pickers: Escape/Tab close the list, Enter takes the first match (like picking it).
+  // Stock-name pickers: Escape/Tab close the list, Enter takes the item named, else the first match (like picking it).
   document.addEventListener('keydown', function (ev) {
     var el = ev.target;
     if (!el.hasAttribute || !el.hasAttribute('data-med-pick')) return;
     if (ev.key === 'Escape' || ev.key === 'Tab') { if (state.portal) closePortal(); return; }
     if (ev.key === 'Enter') {
       ev.preventDefault();
-      var first = state.portal && state.portal.triggerId === el.id ? state.portal.options[0] : null;
+      var open = state.portal && state.portal.triggerId === el.id ? state.portal.options : [];
+      // a full name lists everything again, so Enter keeps the one it names, not whatever comes first
+      var first = open.filter(function (o) { return sameName(o.label, el.value); })[0] || open[0];
       if (first && state.portal.onPick) { var pick = state.portal.onPick; closePortal(); pick(first.value); }
     }
   });
@@ -9253,6 +9283,13 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var el = ev.target;
     if (el.getAttribute && el.getAttribute('data-med-pick') === 'proc') {
       setTimeout(function () { if (document.activeElement !== el && document.body.contains(el)) el.value = el.getAttribute('data-proc-label') || ''; }, 250);
+      return;
+    }
+    if (el.getAttribute && el.getAttribute('data-med-pick') === 'count') { // text that was never turned into an item does not stay
+      setTimeout(function () {
+        var l = state.draft && state.draft.items && state.draft.items[Number(el.getAttribute('data-su-idx'))];
+        if (l && document.activeElement !== el && document.body.contains(el)) el.value = (stockUpdateItem(l) || {}).name || '';
+      }, 250);
       return;
     }
     var bindPath = el.getAttribute && el.getAttribute('data-bind');
