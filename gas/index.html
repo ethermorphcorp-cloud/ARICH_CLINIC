@@ -5982,11 +5982,20 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
   function stockUpdateItem(it) { return it.itemId ? stockItemsOfType(state.stock.type).filter(function (s) { return s.id === it.itemId; })[0] : null; }
   /** หน่วยย่อย / หน่วยใหญ่ of a count line (see unitModePicker). */
   function stockUpdateUnitPicker(it, i) { return unitModePicker('items.' + i + '.unitMode', stockUpdateItem(it), it.unitMode); }
-  /** Under a count typed in หน่วยใหญ่: what it comes to in หน่วยย่อย, the unit stock is kept in. */
+  /** Under a count typed in หน่วยใหญ่: what it comes to in หน่วยย่อย, the unit stock is kept in. Under the last of an item's
+   *  two lines (กล่อง + ขวด): what they add up to, which is the count that is saved. */
   function stockUpdateCaption(it) {
     var s = stockUpdateItem(it);
-    if (it.unitMode !== 'big' || !hasBigUnit(s)) return '';
-    return '= ' + esc((Math.round((Number(it.qtyRemaining) || 0) * Number(s.packSize) * 100) / 100).toLocaleString('en-US')) + ' ' + esc(s.unit || 'ชิ้น');
+    if (!hasBigUnit(s)) return '';
+    var inSmall = function (l) { return (Number(l.qtyRemaining) || 0) * (l.unitMode === 'big' ? Number(s.packSize) : 1); };
+    var text = function (n) { return esc((Math.round(n * 100) / 100).toLocaleString('en-US')) + ' ' + esc(s.unit || 'ชิ้น'); };
+    var same = state.draft.items.filter(function (l) { return l.itemId === it.itemId; });
+    return (it.unitMode === 'big' ? '<div>= ' + text(inSmall(it)) + '</div>' : '') +
+      (same.length > 1 && same[same.length - 1] === it && !stockUpdateRepeat(same) ? '<div style="font-weight:600;color:var(--green-dark)">รวม ' + text(same.reduce(function (n, l) { return n + inSmall(l); }, 0)) + '</div>' : '');
+  }
+  /** The first line that repeats an item in a unit it already has a line for (one line per unit is fine: they add up). */
+  function stockUpdateRepeat(items) {
+    return items.filter(function (it, i) { return items.some(function (o, k) { return k < i && o.itemId === it.itemId && (o.unitMode === 'big') === (it.unitMode === 'big'); }); })[0];
   }
   function stockUpdateModalBody() {
     var d = state.draft;
@@ -6012,9 +6021,12 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var d = state.draft;
     if (!d.items.length) { toast('error', 'กรุณาเพิ่มรายการสินค้าอย่างน้อย 1 รายการ'); return; }
     if (d.items.some(function (it) { return !it.itemId; })) { toast('error', 'กรุณาเลือกสินค้าให้ครบทุกรายการ'); return; }
-    // each line is the item's whole count, so "2 กล่อง" + "3 ขวด" as two lines would leave only the last one
-    var twice = d.items.filter(function (it, i) { return d.items.some(function (o, k) { return k < i && o.itemId === it.itemId; }); })[0];
-    if (twice) { toast('error', '"' + (stockUpdateItem(twice) || {}).name + '" ซ้ำกันหลายบรรทัด กรุณารวมเป็นบรรทัดเดียว (นับเป็นหน่วยย่อย)'); return; }
+    // an item may have one line per unit ("2 กล่อง" + "2 ขวด", added up by the server), not two in the same unit
+    var twice = stockUpdateRepeat(d.items);
+    if (twice) {
+      var ts = stockUpdateItem(twice) || {};
+      toast('error', '"' + ts.name + '" มีหน่วย' + (twice.unitMode === 'big' ? ts.bigUnit : ts.unit || 'ชิ้น') + 'ซ้ำกันหลายบรรทัด กรุณารวมเป็นบรรทัดเดียว'); return;
+    }
     call('saveStockUpdate', session.token, d).then(function () {
       toast('success', 'บันทึกอัพเดตสต๊อกแล้ว'); closeModal(); afterStockLogWrite();
     });
@@ -8958,8 +8970,10 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
         var suUnit = document.getElementById('suUnit' + suLine[1]);
         if (suUnit) suUnit.innerHTML = stockUpdateUnitPicker(suIt, Number(suLine[1]));
       }
-      var suCap = document.getElementById('suCap' + suLine[1]);
-      if (suCap) suCap.innerHTML = stockUpdateCaption(suIt);
+      state.draft.items.forEach(function (l, k) { // every line: a pair's total sits under its last line
+        var suCap = document.getElementById('suCap' + k);
+        if (suCap) suCap.innerHTML = stockUpdateCaption(l);
+      });
       return;
     }
     var wdLoc = state.modal && state.modal.type === 'medwithdraw' && bindPath.match(/^lines\.(\d+)\.loc$/);

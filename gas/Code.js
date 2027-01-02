@@ -2936,7 +2936,7 @@ function importStockCsv(token, payload) {
    full schema rationale, and latestStockLogByItem_/resyncStockQtyFromLog_
    above for how Stock.Qty is kept in sync as a denormalized cache. ---- */
 
-/** payload: {date, note, items:[{itemId, qtyIn, qtyRemaining, unitMode?}]} (unitMode 'big': qtyRemaining is หน่วยใหญ่, kept as × PackSize หน่วยย่อย) — writes one StockLog row per item (all sharing date/note), then re-syncs Stock.Qty for every touched item. */
+/** payload: {date, note, items:[{itemId, qtyIn, qtyRemaining, unitMode?}]} (unitMode 'big': qtyRemaining is หน่วยใหญ่, kept as × PackSize หน่วยย่อย; an item counted on two lines, one per unit, is their sum: 2 กล่อง + 2 ขวด) — writes one StockLog row per item (all sharing date/note), then re-syncs Stock.Qty for every touched item. */
 function saveStockUpdate(token, payload) {
   return safeCall_(function () {
     var session = requireAuth_(token, 'admin');
@@ -2956,27 +2956,33 @@ function saveStockUpdate(token, payload) {
       requireNumber_(it.qtyRemaining, 'จำนวนคงเหลือ (บรรทัดที่ ' + (i + 1) + ')', { min: 0 });
       if (it.unitMode === 'big' && !packSizeOf_(stockById[it.itemId])) throw ValidationError_('"' + stockById[it.itemId].Name + '" ไม่มีหน่วยใหญ่ (บรรทัดที่ ' + (i + 1) + ')');
     });
+    // One count per item, in หน่วยย่อย: its หน่วยใหญ่ line and its หน่วยย่อย line add up; the same unit twice is a mistake.
+    var counts = [], countOf = {};
+    items.forEach(function (it, i) {
+      var item = stockById[it.itemId], mode = it.unitMode === 'big' ? 'big' : 'small', c = countOf[it.itemId];
+      if (!c) { c = countOf[it.itemId] = { itemId: it.itemId, qtyIn: 0, remaining: 0, modes: {} }; counts.push(c); }
+      if (c.modes[mode]) throw ValidationError_('"' + item.Name + '" ซ้ำกันในหน่วยเดียวกัน (บรรทัดที่ ' + (i + 1) + ')');
+      c.modes[mode] = true;
+      c.qtyIn += Number(it.qtyIn) || 0;
+      c.remaining += mode === 'big' ? round2_(Number(it.qtyRemaining) * packSizeOf_(item)) : Number(it.qtyRemaining);
+    });
 
     var lock = LockService.getScriptLock();
     lock.waitLock(30000);
     try {
       var logSheet = getSheet_(CONFIG.SHEETS.STOCK_LOG);
       var createdIds = [];
-      items.forEach(function (it) {
+      counts.forEach(function (c) {
         var logId = 'SL' + nextSeq_('STOCKLOG', 5);
-        var item = stockById[it.itemId];
-        var qtyIn = Number(it.qtyIn) || 0, remaining = Number(it.qtyRemaining);
-        if (it.unitMode === 'big') remaining = round2_(remaining * packSizeOf_(item));
+        var item = stockById[c.itemId];
+        var qtyIn = c.qtyIn, remaining = c.modes.big && c.modes.small ? round2_(c.remaining) : c.remaining;
         // จำนวนออก = whatever left between the previous count (+ this receipt) and the new count.
         var qtyOut = Math.max(0, (Number(item.Qty) || 0) + qtyIn - remaining);
         appendRow_(logSheet, CONFIG.HEADERS.StockLog, stockLogRow_(session, logId, payload.date, item, 'update', qtyIn, qtyOut, remaining, payload.note));
-        item.Qty = remaining; // same item twice in one batch chains off the first line
         createdIds.push(logId);
       });
-      var touchedIds = {};
-      items.forEach(function (it) { touchedIds[it.itemId] = true; });
-      Object.keys(touchedIds).forEach(resyncStockQtyFromLog_);
-      writeAudit_(session, 'CREATE', 'StockLog', createdIds.join(','), payload.date + ' x' + items.length + ' รายการ');
+      counts.forEach(function (c) { resyncStockQtyFromLog_(c.itemId); });
+      writeAudit_(session, 'CREATE', 'StockLog', createdIds.join(','), payload.date + ' x' + counts.length + ' รายการ');
       invalidateStockLiteCache_();
       // LINE: not pushed now — the day's ปรับสต๊อกคลีนิค go out with the สรุปยอดประจำวัน (stockAdjustInfo_)
       return { ok: true, data: { logIds: createdIds } };
