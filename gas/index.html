@@ -5811,32 +5811,42 @@ var DEFAULT_LOGO_URL = <?!= JSON.stringify(defaultLogoUrl || '') ?>;
     var s = stockItemById(id) || (state.stock.panel && state.stock.panel.item);
     if (!s) return;
     var qty = s.latestQtyRemaining != null ? s.latestQtyRemaining : s.qty;
-    openModal('stockadjust', { itemId: s.id, itemName: s.name, unit: s.unit, type: s.type, current: qty, date: todayStr(), kind: 'in', qty: 0, note: '' });
+    openModal('stockadjust', { itemId: s.id, itemName: s.name, unit: s.unit, bigUnit: s.bigUnit || '', packSize: s.packSize || '', unitMode: 'small', type: s.type, current: qty, date: todayStr(), kind: 'in', qty: 0, note: '' });
+  }
+  /** The typed จำนวน in หน่วยย่อย, the unit stock is kept in. */
+  function stockAdjustQty(d) {
+    var q = Number(d.qty) || 0;
+    return d.unitMode === 'big' && hasBigUnit(d) ? Math.round(q * Number(d.packSize) * 100) / 100 : q;
   }
   function stockAdjustResult(d) {
-    var q = Number(d.qty) || 0, cur = Number(d.current) || 0;
+    var q = stockAdjustQty(d), cur = Number(d.current) || 0;
     return d.kind === 'in' ? cur + q : (d.kind === 'out' ? cur - q : q);
   }
   /** Live "คงเหลือหลังปรับ" line — patched in place by the input listener (see STOCK_ADJUST_LIVE_PATHS) so typing never re-renders the modal. */
   function stockAdjustPreviewHtml(d) {
-    var after = stockAdjustResult(d);
-    return 'คงเหลือปัจจุบัน <b>' + esc(d.current) + '</b> → หลังปรับ <b style="color:' + (after < 0 ? 'var(--red-dark)' : 'var(--green-dark)') + '">' + esc(after) + '</b> ' + esc(d.unit) +
+    var after = stockAdjustResult(d), unit = d.unit || 'ชิ้น', pack = '1 ' + d.bigUnit + ' = ' + d.packSize + ' ' + unit;
+    return 'คงเหลือปัจจุบัน <b>' + esc(d.current) + '</b> → หลังปรับ <b style="color:' + (after < 0 ? 'var(--red-dark)' : 'var(--green-dark)') + '">' + esc(after) + '</b> ' + esc(unit) +
+      (hasBigUnit(d) ? '<div style="color:var(--muted);font-size:12px;margin-top:4px">' + esc(d.unitMode === 'big' && Number(d.qty) ? Number(d.qty) + ' ' + d.bigUnit + ' = ' + stockAdjustQty(d) + ' ' + unit + ' (' + pack + ')' : pack) + '</div>' : '') +
       (after < 0 ? '<div style="color:var(--red-dark);font-size:12px;margin-top:4px">สต๊อกจะติดลบ — บันทึกได้ แต่ควรอัพเดตสต๊อกให้ตรงกับของจริง</div>' : '');
   }
   function stockAdjustModalBody() {
-    var d = state.draft;
+    var d = state.draft, unit = d.unit || 'ชิ้น';
     var kindOpts = [{ value: 'in', label: 'รับเข้า (+)' }, { value: 'out', label: 'เบิกออก (−)' }, { value: 'set', label: 'ปรับยอดคงเหลือ (นับจริง)' }];
     return modalHeader('ปรับสต๊อก: ' + d.itemName) +
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' +
         field('วันที่', bindInput('date', 'date')) + field('ประเภทการปรับ', bindSelect('kind', kindOpts)) +
       '</div>' +
-      field(d.kind === 'set' ? (d.type === 'medicine' ? 'จำนวนพร้อมใช้ที่นับได้ (ไม่รวมยาฝาก)' : 'จำนวนคงเหลือที่นับได้') : 'จำนวน', bindInput('qty', 'number', 'min="0" step="any"')) +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' +
+        field(d.kind === 'set' ? (d.type === 'medicine' ? 'จำนวนพร้อมใช้ที่นับได้ (ไม่รวมยาฝาก)' : 'จำนวนคงเหลือที่นับได้') : 'จำนวน', bindInput('qty', 'number', 'min="0" step="any"')) +
+        field('หน่วย', hasBigUnit(d) ? bindSelect('unitMode', [{ value: 'small', label: unit + ' (หน่วยย่อย)' }, { value: 'big', label: d.bigUnit + ' (หน่วยใหญ่)' }])
+          : '<div style="padding:9px 0;font-size:13px">' + esc(unit) + '</div>') +
+      '</div>' +
       '<div id="stockAdjustPreview" style="background:var(--hover-bg);border-radius:var(--r-sm);padding:10px 14px;margin-bottom:12px;font-size:13px">' + stockAdjustPreviewHtml(d) + '</div>' +
       field('หมายเหตุ / รายละเอียด', bindTextarea('note', 2)) + saveBtn();
   }
   function saveStockAdjustModal() {
     var d = state.draft;
-    call('adjustStock', session.token, { itemId: d.itemId, date: d.date, kind: d.kind, qty: d.qty, note: d.note }).then(function () {
+    call('adjustStock', session.token, { itemId: d.itemId, date: d.date, kind: d.kind, qty: d.qty, unitMode: d.unitMode, note: d.note }).then(function () {
       toast('success', 'ปรับสต๊อกแล้ว'); closeModal(); afterStockLogWrite();
     });
   }

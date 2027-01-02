@@ -2703,10 +2703,11 @@ function deleteStockItem(token, id) {
 }
 
 /**
- * Adjust one item's stock. payload: {itemId, date, kind, qty, note} where
+ * Adjust one item's stock. payload: {itemId, date, kind, qty, unitMode, note} where
  * kind is 'in' (รับเข้า: +qty), 'out' (เบิกออก: -qty) or 'set' (ปรับยอด:
  * the counted remaining becomes qty). The starting point is the item's
- * current Stock.Qty (= its latest StockLog QtyRemaining).
+ * current Stock.Qty (= its latest StockLog QtyRemaining). unitMode 'big': qty is in หน่วยใหญ่ and is turned into
+ * หน่วยย่อย (x PackSize), the unit stock and its history are kept in.
  */
 function adjustStock(token, payload) {
   return safeCall_(function () {
@@ -2722,6 +2723,11 @@ function adjustStock(token, payload) {
     try {
       var item = getRows_(getSheet_(CONFIG.SHEETS.STOCK)).filter(function (r) { return r.ItemID === payload.itemId; })[0];
       if (!item) throw ValidationError_('ไม่พบสินค้า');
+      var typed = qty + (payload.unitMode === 'big' ? ' ' + item.BigUnit : '');
+      if (payload.unitMode === 'big') {
+        if (!packSizeOf_(item)) throw ValidationError_('"' + item.Name + '" ไม่มีหน่วยใหญ่');
+        qty = round2_(qty * packSizeOf_(item));
+      }
       var current = Number(item.Qty) || 0;
       var qtyIn = 0, qtyOut = 0, remaining;
       if (payload.kind === 'in') { qtyIn = qty; remaining = current + qty; }
@@ -2734,7 +2740,7 @@ function adjustStock(token, payload) {
       appendRow_(getSheet_(CONFIG.SHEETS.STOCK_LOG), CONFIG.HEADERS.StockLog,
         stockLogRow_(session, logId, payload.date, item, payload.kind, qtyIn, qtyOut, remaining, payload.note));
       resyncStockQtyFromLog_(item.ItemID);
-      writeAudit_(session, 'ADJUST', 'StockLog', logId, item.Name + ' ' + payload.kind + ' ' + qty);
+      writeAudit_(session, 'ADJUST', 'StockLog', logId, item.Name + ' ' + payload.kind + ' ' + typed);
       invalidateStockLiteCache_();
       // LINE: not pushed now — the day's ปรับสต๊อกคลีนิค go out with the สรุปยอดประจำวัน (stockAdjustInfo_)
       return { ok: true, data: { logId: logId, qtyRemaining: remaining } };
